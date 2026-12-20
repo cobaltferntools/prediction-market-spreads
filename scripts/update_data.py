@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Build the live Polymarket + Kalshi tracker data for GitHub Pages.
 
-Writes docs/data.json, docs/data.csv, docs/meta.json and docs/history.json (docs/index.html is static and reads data.json).
+Writes docs/data.json, docs/data.csv, docs/spreads.csv, docs/meta.json and docs/history.json (docs/index.html is static and reads data.json).
 
 Also matches overlapping Polymarket <-> Kalshi markets (crossVenuePairs): gross/net spread after estimated taker fees,
 liquidity metrics, a resolution-match heuristic flag, and snapshot persistence (consecutiveSnapshots).
+Both YES+NO orderings of every pair are stored (polyYes_kalshiNo and kalshiYes_polyNo) with their combined cost,
+gross and estimated net spread, and every market and pair carries a stable deterministic id.
 
 Data sources (public, logged-out, no API key):
   * Polymarket Gamma API: /events/keyset, active events, highest 24h volume first.
@@ -44,6 +46,16 @@ TOP_N = 50
 PER_VENUE_VOLUME = 15          # top by 24h volume, per venue
 PER_VENUE_MOVERS = 10          # top by |24h move|, per venue (volume floor applied)
 MOVER_MIN_VOLUME = {"polymarket": 5000.0, "kalshi": 500.0}   # USD / contracts traded in 24h
+
+SPREADS_CSV_FIELDS = [
+    "snapshot_utc", "id", "pairId", "matchScore", "polymarketId", "polymarketQuestion", "kalshiTicker", "kalshiQuestion",
+    "polymarketYesBid", "polymarketYesAsk", "kalshiYesBid", "kalshiYesAsk",
+    "A_buyPolyYesAsk", "A_buyKalshiNoAsk", "A_sumCost", "A_grossSpreadCents", "A_estimatedFeesCents", "A_netSpreadCents",
+    "B_buyKalshiYesAsk", "B_buyPolyNoAsk", "B_sumCost", "B_grossSpreadCents", "B_estimatedFeesCents", "B_netSpreadCents",
+    "cheaperOrdering", "bestDirection", "bestGrossSpreadCents", "bestEstimatedFeesCents", "bestNetSpreadCents",
+    "polymarketFeeRate", "kalshiFeeRate", "resolutionMatch", "resolutionDateDiffHours", "consecutiveSnapshots", "persistence",
+    "polymarketUrl", "kalshiUrl", "executable",
+]
 
 FIELDS = [
     "rank", "venue", "venueName", "marketId", "question", "outcomeLabel", "probabilityOf",
@@ -544,6 +556,33 @@ def poly_fee_rate(r):
     return None, 1
 
 
+def compute_ordering(yes_ask, no_side_yes_bid, yes_venue, prate, pexp):
+    """One YES+NO ordering: buy YES at yes_ask on one venue + buy NO on the other venue.
+    NO is bought against the other venue's YES bid, so the NO ask = 1 - that YES bid.
+    yes_venue = which venue the YES leg is bought on ("polymarket" or "kalshi")."""
+    out = {"sumCost": None, "grossSpreadCents": None, "estimatedFeesCents": None, "netSpreadCents": None,
+           "polymarketFeeCents": None, "kalshiFeeCents": None}
+    if yes_ask is None or no_side_yes_bid is None or not (0 < yes_ask < 1) or not (0 < no_side_yes_bid < 1):
+        return out
+    no_ask = 1 - no_side_yes_bid
+    cost = yes_ask + no_ask
+    gross = 1 - cost
+    if yes_venue == "polymarket":
+        p_leg, k_leg = yes_ask, no_ask
+    else:
+        p_leg, k_leg = no_ask, yes_ask
+    pfee = fee_per_contract(prate, p_leg, pexp)
+    kfee = fee_per_contract(KALSHI_TAKER_RATE, k_leg, 1)
+    out["sumCost"] = rnd(cost, 4)
+    out["grossSpreadCents"] = rnd(gross * 100, 2)
+    out["polymarketFeeCents"] = rnd(pfee * 100, 3) if pfee is not None else None
+    out["kalshiFeeCents"] = rnd(kfee * 100, 3) if kfee is not None else None
+    if pfee is not None and kfee is not None:
+        out["estimatedFeesCents"] = rnd((pfee + kfee) * 100, 3)
+        out["netSpreadCents"] = rnd((gross - pfee - kfee) * 100, 2)
+    return out
+
+
 def make_pair(p, k, jac, ptk, ktk):
     pair = {
         "pairId": "P{}-K{}".format(p["marketId"], k["marketId"]),
@@ -587,6 +626,23 @@ def make_pair(p, k, jac, ptk, ktk):
         if pfee is not None and kfee is not None:
             pair["estimatedFeesCents"] = rnd((pfee + kfee) * 100, 3)
             pair["netSpreadCents"] = rnd((gross - pfee - kfee) * 100, 2)
+    # Both YES+NO orderings, always reported side by side (v1.2).
+    #   polyYes_kalshiNo: buy YES on Polymarket (Polymarket YES ask) + buy NO on Kalshi (1 - Kalshi YES bid)
+    #   kalshiYes_polyNo: buy YES on Kalshi (Kalshi YES ask) + buy NO on Polymarket (1 - Polymarket YES bid)
+    ord_a = compute_ordering(pa, kb, "polymarket", prate, pexp)
+    ord_a = dict({"legs": "Buy YES Polymarket + buy NO Kalshi", "buyPolyYesAsk": rnd(pa), "buyKalshiNoAsk": rnd(1 - kb) if kb is not None else None}, **ord_a)
+    ord_b = compute_ordering(ka, pb, "kalshi", prate, pexp)
+    ord_b = dict({"legs": "Buy YES Kalshi + buy NO Polymarket", "buyKalshiYesAsk": rnd(ka), "buyPolyNoAsk": rnd(1 - pb) if pb is not None else None}, **ord_b)
+    pair["orderings"] = {"polyYes_kalshiNo": ord_a, "kalshiYes_polyNo": ord_b}
+    cheaper = None
+    if ord_a["sumCost"] is not None and ord_b["sumCost"] is not None:
+        cheaper = "polyYes_kalshiNo" if ord_a["sumCost"] <= ord_b["sumCost"] else "kalshiYes_polyNo"
+    elif ord_a["sumCost"] is not None:
+        cheaper = "polyYes_kalshiNo"
+    elif ord_b["sumCost"] is not None:
+        cheaper = "kalshiYes_polyNo"
+    pair["cheaperOrdering"] = cheaper
+    pair["id"] = "pair:{}:{}".format(p["marketId"], k["marketId"])
     if p["probability"] is not None and k["probability"] is not None:
         pair["midPriceGapCents"] = rnd(abs(p["probability"] - k["probability"]) * 100, 2)
     else:
@@ -762,9 +818,16 @@ def main():
     positive_net = sum(1 for p in pairs if (p.get("netSpreadCents") or 0) > 0)
     pairs_out = pairs[:MAX_PAIRS]
     chosen_out = [strip_private(r) for r in chosen]
+    for r in chosen_out:
+        r["id"] = "{}:{}".format(r["venue"], r["marketId"])
+    for pr_ in pairs_out:
+        pr_.setdefault("id", "pair:{}:{}".format(pr_["polymarket"]["marketId"], pr_["kalshi"]["marketId"]))
 
     payload = {
         "updatedAt": updated,
+        "snapshotUtc": updated,
+        "schemaVersion": "1.2",
+        "executable": False,
         "title": "Polymarket vs Kalshi: Top Markets, 24h Movers and Spreads",
         "count": len(chosen),
         "countsByVenue": counts,
@@ -785,6 +848,9 @@ def main():
             "liquidityMetrics": "polymarketLiquidityUsd = Polymarket market liquidity (USD). kalshiTopOfBookUsd = size at Kalshi's best price on the leg used x that price (USD). kalshi openInterestContracts = Kalshi open interest. Full order-book depth is not returned by these endpoints, so executableDepthUsd is null.",
             "resolutionMatch": "Heuristic only: same_criteria_likely = resolution dates within 24h, match score >= 0.90 and rules keyword overlap >= 0.10; different_dates = closest resolution/expiration dates more than 24h apart; similar_check_rules = everything else. Always verify each venue's rules before trading.",
             "consecutiveSnapshots": "Number of consecutive ~6h snapshots (including this one) in which the pair/market appeared, from docs/history.json.",
+            "orderings": "orderings.polyYes_kalshiNo = buy YES on Polymarket (buyPolyYesAsk) + buy NO on Kalshi (buyKalshiNoAsk = 1 - Kalshi YES bid); orderings.kalshiYes_polyNo = buy YES on Kalshi (buyKalshiYesAsk) + buy NO on Polymarket (buyPolyNoAsk = 1 - Polymarket YES bid). sumCost is the combined cost of both legs in dollars per $1 payout; gross = 100 - sumCost x 100 cents; net = gross minus estimated taker fees on both legs. cheaperOrdering names the ordering with the lower sumCost. Top-level direction/grossSpreadCents/netSpreadCents describe the better ordering.",
+            "id": "Stable deterministic row id: markets use <venue>:<marketId> (polymarket:<id> / kalshi:<ticker>); pairs use pair:<polymarketId>:<kalshiTicker>.",
+            "executable": "false: 6-hour snapshot, non-executable reference data. Quotes and depth move between runs.",
         },
         "errors": errors or None,
         "disclaimer": "Informational only. Not financial, investment or trading advice. Not affiliated with Polymarket or Kalshi.",
@@ -804,11 +870,38 @@ def main():
     write_atomic(os.path.join(DOCS, "data.json"), json.dumps(payload, indent=1, ensure_ascii=False) + "\n")
 
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=FIELDS + ["consecutiveSnapshots", "persistence"], extrasaction="ignore", lineterminator="\n")
+    w = csv.DictWriter(buf, fieldnames=["snapshot_utc", "id"] + FIELDS + ["consecutiveSnapshots", "persistence"], extrasaction="ignore", lineterminator="\n")
     w.writeheader()
     for r in chosen_out:
-        w.writerow(r)
+        w.writerow(dict(r, snapshot_utc=updated))
     write_atomic(os.path.join(DOCS, "data.csv"), buf.getvalue())
+
+    # Flat, timestamped cross-venue spreads CSV (one row per matched pair, both orderings).
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=SPREADS_CSV_FIELDS, extrasaction="ignore", lineterminator="\n")
+    w.writeheader()
+    for pr_ in pairs_out:
+        oa = (pr_.get("orderings") or {}).get("polyYes_kalshiNo") or {}
+        ob = (pr_.get("orderings") or {}).get("kalshiYes_polyNo") or {}
+        w.writerow({
+            "snapshot_utc": updated, "id": pr_["id"], "pairId": pr_["pairId"], "matchScore": pr_["matchScore"],
+            "polymarketId": pr_["polymarket"]["marketId"], "polymarketQuestion": pr_["polymarket"]["question"],
+            "kalshiTicker": pr_["kalshi"]["marketId"], "kalshiQuestion": pr_["kalshi"]["question"],
+            "polymarketYesBid": pr_["polymarket"]["yesBid"], "polymarketYesAsk": pr_["polymarket"]["yesAsk"],
+            "kalshiYesBid": pr_["kalshi"]["yesBid"], "kalshiYesAsk": pr_["kalshi"]["yesAsk"],
+            "A_buyPolyYesAsk": oa.get("buyPolyYesAsk"), "A_buyKalshiNoAsk": oa.get("buyKalshiNoAsk"), "A_sumCost": oa.get("sumCost"),
+            "A_grossSpreadCents": oa.get("grossSpreadCents"), "A_estimatedFeesCents": oa.get("estimatedFeesCents"), "A_netSpreadCents": oa.get("netSpreadCents"),
+            "B_buyKalshiYesAsk": ob.get("buyKalshiYesAsk"), "B_buyPolyNoAsk": ob.get("buyPolyNoAsk"), "B_sumCost": ob.get("sumCost"),
+            "B_grossSpreadCents": ob.get("grossSpreadCents"), "B_estimatedFeesCents": ob.get("estimatedFeesCents"), "B_netSpreadCents": ob.get("netSpreadCents"),
+            "cheaperOrdering": pr_.get("cheaperOrdering"), "bestDirection": pr_["direction"],
+            "bestGrossSpreadCents": pr_["grossSpreadCents"], "bestEstimatedFeesCents": pr_["estimatedFeesCents"], "bestNetSpreadCents": pr_["netSpreadCents"],
+            "polymarketFeeRate": pr_["polymarket"].get("takerFeeRate"), "kalshiFeeRate": pr_["kalshi"].get("takerFeeRate"),
+            "resolutionMatch": pr_["resolutionMatch"], "resolutionDateDiffHours": pr_["resolutionDateDiffHours"],
+            "consecutiveSnapshots": pr_["consecutiveSnapshots"], "persistence": pr_["persistence"],
+            "polymarketUrl": pr_["polymarket"]["url"], "kalshiUrl": pr_["kalshi"]["url"],
+            "executable": "false",
+        })
+    write_atomic(os.path.join(DOCS, "spreads.csv"), buf.getvalue())
     write_atomic(os.path.join(DOCS, "meta.json"), json.dumps({"updatedAt": updated, "count": len(chosen), "countsByVenue": counts,
                  "matchedPairs": len(pairs), "historySnapshots": history_len}, indent=1) + "\n")
 
