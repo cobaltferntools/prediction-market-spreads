@@ -35,6 +35,14 @@ A free, live tracker of the highest-volume and biggest 24-hour-moving open marke
 - **Flat timestamped CSV:** `docs/data.csv` starts with `snapshot_utc` and `id`. `docs/spreads.csv` has one row per matched pair with `snapshot_utc`, `id`, both orderings' legs, sums, gross/net spreads and fees, the cheaper ordering, fee rates, resolution flag and persistence.
 - **Methodology & Changelog:** the page has a visible Methodology & Changelog section (v1.0, v1.1, v1.2).
 
+## v1.3 additions (2026-12-20)
+
+- **Per-venue pull timestamps:** `venueFetchedAt` = `{"polymarket": "...Z", "kalshi": "...Z"}` in `data.json` and `meta.json` records the exact UTC time each venue's API pull finished. Every `markets` row has `fetchedAtUtc`; every `crossVenuePairs` row has `polymarketFetchedAtUtc` and `kalshiFetchedAtUtc`. `spreads.csv` adds `matchConfidence`, `polymarketFetchedAtUtc` and `kalshiFetchedAtUtc`; `data.csv` adds `fetchedAtUtc`. The page shows the pull times in the header and under the Polymarket / Kalshi prices.
+- **Match confidence:** `matchConfidence` on every pair (and in `spreads.csv`): `high` = matchScore >= 0.90 and resolutionMatch `same_criteria_likely`; `medium` = matchScore >= 0.80 or resolutionMatch `similar_check_rules`; `check` = everything else. Shown as a pill next to the match score.
+- **Failure policy (atomic):** `venueStatus` = `{"polymarket": "ok"|"error", "kalshi": "ok"|"error"}` in `data.json` and `meta.json`. If either venue fails mid-refresh (exception after retries, or 0 markets returned), or cross-venue matching fails, the script exits with code 1 **before writing anything**, so `docs/data.json`, `docs/data.csv`, `docs/spreads.csv`, `docs/meta.json` and `docs/history.json` keep the previous complete snapshot. The workflow then fails without committing, the previous snapshot stays live, and the page's stale-data banner appears once that snapshot is more than 8 hours old. Data is never replaced by empty or zeroed output.
+- **Shareable filter URLs:** venue, list, search, sort and direction, pair resolution filter, "positive net spread only", pair search and pair sort are synced to the URL query string (`history.replaceState`) and restored on load, e.g. `?venue=kalshi&q=fed&res=same_criteria_likely&pos=1`. A **Copy filtered link** button copies the current URL.
+- **Worked example:** the Methodology section shows the exact spread and fee math on a sample pair.
+
 ## Data sources
 
 Only public, logged-out endpoints are used. No API keys, no accounts.
