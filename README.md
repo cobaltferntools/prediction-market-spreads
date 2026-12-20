@@ -6,7 +6,8 @@ A free, live tracker of the highest-volume and biggest 24-hour-moving open marke
 
 **Raw data (refreshed every 6 hours):**
 - JSON: https://cobaltferntools.github.io/prediction-market-spreads/data.json
-- CSV: https://cobaltferntools.github.io/prediction-market-spreads/data.csv
+- CSV (top-50 markets): https://cobaltferntools.github.io/prediction-market-spreads/data.csv
+- CSV (cross-venue spreads, both orderings): https://cobaltferntools.github.io/prediction-market-spreads/spreads.csv
 
 > Need hourly alerts, custom filters, or MCP access for your AI agent? Run [\`cobaltfern/prediction-markets-feed\`](https://apify.com/cobaltfern/prediction-markets-feed) on Apify (pay per market, no monthly subscription). MCP endpoint: https://mcp.apify.com/?actors=cobaltfern/prediction-markets-feed
 
@@ -25,6 +26,15 @@ A free, live tracker of the highest-volume and biggest 24-hour-moving open marke
 - **Resolution flag** (resolutionMatch, heuristic only): same_criteria_likely = closest resolution dates within 24h, match score >= 0.90 and rules keyword overlap >= 0.10; different_dates = closest resolution/expiration dates more than 24h apart; similar_check_rules = everything else. Always verify each venue's rules before trading.
 - **Persistence** (consecutiveSnapshots, persistence): number of consecutive ~6h snapshots, including the current one, in which a matched pair (or a top-50 market) appeared, computed from docs/history.json (rolling last 28 snapshots ≈ 7 days). A re-run within 3 hours replaces the latest snapshot instead of adding one.
 
+## v1.2 additions (2026-12-19)
+
+- **Both orderings:** every item in `crossVenuePairs` has `orderings.polyYes_kalshiNo` (buy YES on Polymarket at `buyPolyYesAsk` + buy NO on Kalshi at `buyKalshiNoAsk` = 1 − Kalshi YES bid) and `orderings.kalshiYes_polyNo` (buy YES on Kalshi at `buyKalshiYesAsk` + buy NO on Polymarket at `buyPolyNoAsk` = 1 − Polymarket YES bid). Each ordering has `sumCost` (combined cost of both legs, dollars per $1 payout), `grossSpreadCents`, `estimatedFeesCents` and `netSpreadCents`. `cheaperOrdering` names the ordering with the lower `sumCost`. The existing top-level `direction`, `grossSpreadCents` and `netSpreadCents` still describe the better ordering. The page shows both orderings side by side and outlines the cheaper one.
+- **Stable IDs:** every `markets` row has `id` = `polymarket:<id>` or `kalshi:<ticker>`; every `crossVenuePairs` row has `id` = `pair:<polymarketId>:<kalshiTicker>`.
+- **Non-executable label:** the page labels the cross-venue table "6-hour snapshot · Non-executable reference data (quotes and depth move between runs)". `data.json` has `"executable": false`.
+- **Freshness:** the header shows "Last successful refresh" with its age. An amber banner appears if `updatedAt` is more than 8 hours old or `errors` is non-empty.
+- **Flat timestamped CSV:** `docs/data.csv` starts with `snapshot_utc` and `id`. `docs/spreads.csv` has one row per matched pair with `snapshot_utc`, `id`, both orderings' legs, sums, gross/net spreads and fees, the cheaper ordering, fee rates, resolution flag and persistence.
+- **Methodology & Changelog:** the page has a visible Methodology & Changelog section (v1.0, v1.1, v1.2).
+
 ## Data sources
 
 Only public, logged-out endpoints are used. No API keys, no accounts.
@@ -39,9 +49,10 @@ Volume units differ: Polymarket volume is in USD, Kalshi volume is in contracts,
 ## Files
 
 \`\`\`
-scripts/update_data.py          Python 3.8+ standard library only; writes docs/data.json, docs/data.csv, docs/meta.json, docs/history.json
+scripts/update_data.py          Python 3.8+ standard library only; writes docs/data.json, docs/data.csv, docs/spreads.csv, docs/meta.json, docs/history.json
 docs/index.html                 Static single-page tracker (vanilla HTML/CSS/JS) that reads docs/data.json
-docs/data.json, docs/data.csv   Latest snapshot (includes crossVenuePairs)
+docs/data.json, docs/data.csv   Latest snapshot (includes crossVenuePairs); data.csv has snapshot_utc and id columns
+docs/spreads.csv                Flat timestamped cross-venue pairs CSV with both orderings
 docs/history.json               Rolling snapshot history for persistence tracking
 .github/workflows/update.yml    Refreshes the data every 6 hours (and on demand) and commits docs/
 \`\`\`
