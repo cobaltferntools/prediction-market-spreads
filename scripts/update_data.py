@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Build the live Polymarket + Kalshi tracker data for GitHub Pages.
 
-Writes docs/data.json, docs/data.csv and docs/meta.json (docs/index.html is static and reads data.json).
+Writes docs/data.json, docs/data.csv, docs/meta.json and docs/history.json (docs/index.html is static and reads data.json).
+
+Also matches overlapping Polymarket <-> Kalshi markets (crossVenuePairs): gross/net spread after estimated taker fees,
+liquidity metrics, a resolution-match heuristic flag, and snapshot persistence (consecutiveSnapshots).
 
 Data sources (public, logged-out, no API key):
   * Polymarket Gamma API: /events/keyset, active events, highest 24h volume first.
@@ -11,6 +14,8 @@ Data sources (public, logged-out, no API key):
 Python 3.8+ standard library only. Built by Cobaltfern Tools.
 """
 import csv
+import math
+import re
 import gzip
 import io
 import json
@@ -196,6 +201,13 @@ def norm_poly(m, e, labels):
         "closeTime": iso(m.get("endDate")),
         "category": labels[0] if labels else clean(m.get("category")),
         "url": url,
+        "_eventTitle": clean(e.get("title")),
+        "_group": clean(m.get("groupItemTitle")),
+        "_question": clean(m.get("question")),
+        "_outcomes": outcomes,
+        "_rules": clean(m.get("description")) or clean(e.get("description")),
+        "_feesEnabled": m.get("feesEnabled"),
+        "_feeSchedule": m.get("feeSchedule") if isinstance(m.get("feeSchedule"), dict) else None,
     }
 
 
@@ -296,6 +308,13 @@ def norm_kalshi(m, series_map, event_counts):
         "closeTime": iso(m.get("close_time")),
         "category": clean(sinfo.get("category")),
         "url": "https://kalshi.com/markets/" + series.lower(),
+        "_title": title,
+        "_siblings": siblings,
+        "_rules": clean(" ".join(x for x in [m.get("rules_primary"), m.get("rules_secondary")] if isinstance(x, str) and x)),
+        "_expectedExpiration": iso(m.get("expected_expiration_time")),
+        "_occurrence": iso(m.get("occurrence_datetime")),
+        "_yesBidSize": num(m.get("yes_bid_size_fp")),
+        "_yesAskSize": num(m.get("yes_ask_size_fp")),
     }
 
 
@@ -353,6 +372,339 @@ def select(rows_by_venue):
     return chosen
 
 
+# ---------------------------------------------------------------- cross-venue matching
+
+MATCH_MIN_JACCARD = 0.80      # IDF-weighted token Jaccard required to call two markets the same question
+MATCH_MIN_SHARED = 2         # at least this many shared content tokens
+MAX_PAIRS = 150              # pairs written to data.json (sorted by estimated net spread, then gross)
+HISTORY_KEEP = 28            # 28 snapshots = 7 days at a 6-hour cadence
+SAME_RUN_HOURS = 3.0         # a re-run within 3h replaces the latest snapshot instead of adding one
+KALSHI_TAKER_RATE = 0.07     # Kalshi standard taker fee: 0.07 x C x P x (1-P) (kalshi.com/fee-schedule)
+
+STOP = set("will the be a an of to in on at by for is are and or who what which with from as it its this that "
+           "than there any does do did has have if then market resolves yes no winner win wins won next".split())
+MONTHS = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
+RULE_STOP = STOP | set("resolve resolved resolution outcome outcomes source sources otherwise case event listed official".split())
+
+
+UP_WORDS = {"above", "over", "higher", "greater", "more", "least", "exceed", "exceeds", "minimum"}
+DOWN_WORDS = {"below", "under", "less", "lower", "fewer", "maximum"}
+DIR_TOKENS = {"dir:up", "dir:down"}
+FILLER = {"announce", "announces", "announced", "become", "becomes", "named", "name", "gets", "get"}
+
+
+def tokens(s, stop=STOP):
+    s = (s or "").lower().replace("\u2019", "'")
+    s = s.replace("\u2191", " dir:up ").replace("\u2193", " dir:down ")
+    s = re.sub(r"\bor above\b|\bor higher\b|\bor more\b|(?<=\d)\s*\+", " dir:up ", s)
+    s = re.sub(r"\bor below\b|\bor lower\b|\bor less\b", " dir:down ", s)
+    s = s.replace("<", " dir:down ").replace(">", " dir:up ")
+    s = re.sub(r"(\d),(\d)", r"\1\2", s)
+    s = re.sub(r"[^a-z0-9.:%]+", " ", s)
+    out = []
+    for t in s.split():
+        t = t.strip(".").strip(":")
+        if not t or t in stop:
+            continue
+        if t in UP_WORDS:
+            t = "dir:up"
+        elif t in DOWN_WORDS:
+            t = "dir:down"
+        elif len(t) >= 3 and t[:3] in MONTHS and t.isalpha():
+            t = t[:3]
+        out.append(t)
+    return out
+
+
+def parse_ts(s):
+    if not s:
+        return None
+    try:
+        d = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def is_num_token(t):
+    return any(ch.isdigit() for ch in t)
+
+
+def poly_is_yes(r):
+    outs = r.get("_outcomes") or []
+    return len(outs) == 2 and outs[0].strip().lower() == "yes" and outs[1].strip().lower() == "no"
+
+
+def poly_match_text(r, event_sizes):
+    g = r.get("_group")
+    ev = r.get("_eventTitle") or ""
+    if g:
+        return (ev + " " + g).strip()
+    if event_sizes.get(ev, 1) <= 1:
+        return r.get("_question") or ev
+    return r.get("_question") or ev
+
+
+def kalshi_match_text(r):
+    t = r.get("_title") or r["question"]
+    sub = r.get("outcomeLabel")
+    if sub and (r.get("_siblings") or 1) > 1 and sub.lower() not in t.lower():
+        return t + " " + sub
+    return t
+
+
+def build_pairs(rows_by_venue):
+    """Match overlapping Polymarket <-> Kalshi binary (Yes/No) markets by IDF-weighted token similarity.
+    Returns (pairs, stats)."""
+    poly_rows = [r for r in rows_by_venue.get("polymarket", []) if poly_is_yes(r)]
+    kal_rows = [r for r in rows_by_venue.get("kalshi", []) if not str(r["marketId"]).startswith("KXMVE")]
+    ev_sizes = {}
+    for r in rows_by_venue.get("polymarket", []):
+        ev = r.get("_eventTitle") or ""
+        ev_sizes[ev] = ev_sizes.get(ev, 0) + 1
+    P = []
+    for r in poly_rows:
+        tk = set(tokens(poly_match_text(r, ev_sizes)))
+        if len(tk) >= 2:
+            P.append((r, tk))
+    K = []
+    for r in kal_rows:
+        tk = set(tokens(kalshi_match_text(r)))
+        if len(tk) >= 2:
+            K.append((r, tk))
+    df = {}
+    for _, tk in P + K:
+        for t in tk:
+            df[t] = df.get(t, 0) + 1
+    n_docs = len(P) + len(K)
+
+    def idf(t):
+        return math.log((n_docs + 1) / (df.get(t, 0) + 1)) + 1
+
+    inv = {}
+    for i, (_, tk) in enumerate(K):
+        for t in tk:
+            inv.setdefault(t, []).append(i)
+
+    cands = []
+    for pi, (pr, ptk) in enumerate(P):
+        pool = set()
+        for t in sorted(ptk, key=lambda t: df.get(t, 0))[:4]:
+            lst = inv.get(t, [])
+            if len(lst) < 4000:
+                pool.update(lst)
+        pnums = {t for t in ptk if is_num_token(t)}
+        pdir = ptk & DIR_TOKENS
+        wp = sum(idf(t) for t in ptk)
+        for ki in pool:
+            kr, ktk = K[ki]
+            inter = ptk & ktk
+            if len(inter) < MATCH_MIN_SHARED:
+                continue
+            wi = sum(idf(t) for t in inter)
+            wk = sum(idf(t) for t in ktk)
+            jac = wi / (wp + wk - wi)
+            if jac < MATCH_MIN_JACCARD:
+                continue
+            knums = {t for t in ktk if is_num_token(t)}
+            # Numeric tokens (years, strikes, thresholds, deadline dates) must be identical.
+            if pnums != knums:
+                continue
+            # Direction (above/below, up/down) must agree, otherwise opposite brackets get paired.
+            if pdir != (ktk & DIR_TOKENS):
+                continue
+            # Every unmatched token on either side must be a known filler word; an extra place,
+            # qualifier or date word (e.g. a regional sub-market) means a different question.
+            if any(t not in FILLER for t in ptk ^ ktk):
+                continue
+            cands.append((jac, pi, ki))
+    cands.sort(key=lambda c: -c[0])
+    used_p, used_k, pairs = set(), set(), []
+    for jac, pi, ki in cands:
+        if pi in used_p or ki in used_k:
+            continue
+        used_p.add(pi)
+        used_k.add(ki)
+        pairs.append(make_pair(P[pi][0], K[ki][0], jac, P[pi][1], K[ki][1]))
+    return pairs, {"polymarketYesNoMarkets": len(P), "kalshiMarkets": len(K), "matchedPairs": len(pairs)}
+
+
+def fee_per_contract(rate, price, exponent=1):
+    if rate is None or price is None or not (0 < price < 1):
+        return 0.0 if rate == 0 else None
+    return rate * ((price * (1 - price)) ** (exponent or 1))
+
+
+def poly_fee_rate(r):
+    if r.get("_feesEnabled") is False:
+        return 0.0, 1
+    fs = r.get("_feeSchedule")
+    if r.get("_feesEnabled") and fs and num(fs.get("rate")) is not None:
+        return num(fs.get("rate")), int(num(fs.get("exponent")) or 1)
+    return None, 1
+
+
+def make_pair(p, k, jac, ptk, ktk):
+    pair = {
+        "pairId": "P{}-K{}".format(p["marketId"], k["marketId"]),
+        "matchScore": rnd(jac, 3),
+        "polymarket": {
+            "marketId": p["marketId"], "question": p["question"], "outcomeLabel": p.get("outcomeLabel"),
+            "yesBid": p["yesBid"], "yesAsk": p["yesAsk"], "probability": p["probability"],
+            "liquidityUsd": p["liquidity"], "volume24hUsd": p["volume24h"], "endDate": p["closeTime"], "url": p["url"],
+        },
+        "kalshi": {
+            "marketId": k["marketId"], "question": k["question"],
+            "yesBid": k["yesBid"], "yesAsk": k["yesAsk"], "probability": k["probability"],
+            "openInterestContracts": k["liquidity"], "volume24hContracts": k["volume24h"],
+            "yesBidSizeContracts": rnd(k.get("_yesBidSize"), 2), "yesAskSizeContracts": rnd(k.get("_yesAskSize"), 2),
+            "closeTime": k["closeTime"], "expectedExpirationTime": k.get("_expectedExpiration"), "url": k["url"],
+        },
+    }
+    pb, pa, kb, ka = p["yesBid"], p["yesAsk"], k["yesBid"], k["yesAsk"]
+    prate, pexp = poly_fee_rate(p)
+    pair["polymarket"]["takerFeeRate"] = prate
+    pair["kalshi"]["takerFeeRate"] = KALSHI_TAKER_RATE
+    legs = []
+    # Direction A: buy YES on Polymarket (pay pa) + buy NO on Kalshi (pay 1 - kb)
+    if pa is not None and kb is not None and 0 < pa < 1 and 0 < kb < 1:
+        legs.append(("buy_yes_polymarket__buy_no_kalshi", 1 - (pa + (1 - kb)), pa, 1 - kb))
+    # Direction B: buy YES on Kalshi (pay ka) + buy NO on Polymarket (pay 1 - pb)
+    if ka is not None and pb is not None and 0 < ka < 1 and 0 < pb < 1:
+        legs.append(("buy_yes_kalshi__buy_no_polymarket", 1 - (ka + (1 - pb)), 1 - pb, ka))
+    pair.update({"direction": None, "grossSpreadCents": None, "grossSpreadPct": None, "estimatedFeesCents": None,
+                 "netSpreadCents": None, "polymarketFeeCents": None, "kalshiFeeCents": None})
+    if legs:
+        d, gross, p_leg, k_leg = max(legs, key=lambda x: x[1])
+        cost = 1 - gross
+        pfee = fee_per_contract(prate, p_leg, pexp)
+        kfee = fee_per_contract(KALSHI_TAKER_RATE, k_leg, 1)
+        pair["direction"] = d
+        pair["grossSpreadCents"] = rnd(gross * 100, 2)
+        pair["grossSpreadPct"] = rnd(gross / cost * 100, 2) if cost > 0 else None
+        pair["polymarketFeeCents"] = rnd(pfee * 100, 3) if pfee is not None else None
+        pair["kalshiFeeCents"] = rnd(kfee * 100, 3) if kfee is not None else None
+        if pfee is not None and kfee is not None:
+            pair["estimatedFeesCents"] = rnd((pfee + kfee) * 100, 3)
+            pair["netSpreadCents"] = rnd((gross - pfee - kfee) * 100, 2)
+    if p["probability"] is not None and k["probability"] is not None:
+        pair["midPriceGapCents"] = rnd(abs(p["probability"] - k["probability"]) * 100, 2)
+    else:
+        pair["midPriceGapCents"] = None
+
+    # Liquidity / depth: only what the public list endpoints return (no order-book depth invented).
+    tob = None
+    if pair["direction"] == "buy_yes_polymarket__buy_no_kalshi":
+        # NO on Kalshi is bought against the YES bid, so the YES bid size is the relevant top-of-book size.
+        sz = k.get("_yesBidSize")
+        tob = sz * kb if sz is not None and kb is not None else None
+    elif pair["direction"] == "buy_yes_kalshi__buy_no_polymarket":
+        sz = k.get("_yesAskSize")
+        tob = sz * ka if sz is not None and ka is not None else None
+    pair["kalshiTopOfBookUsd"] = rnd(tob, 2)
+    pair["polymarketLiquidityUsd"] = p["liquidity"]
+    pair["executableDepthUsd"] = None  # full order-book depth is not returned by the public list endpoints used here
+
+    # Resolution-match heuristic
+    pd = parse_ts(p["closeTime"])
+    kds = [parse_ts(x) for x in (k["closeTime"], k.get("_expectedExpiration"), k.get("_occurrence"))]
+    diffs = [abs((pd - x).total_seconds()) / 3600 for x in kds if pd and x]
+    dh = min(diffs) if diffs else None
+    pr = set(tokens(p.get("_rules"), RULE_STOP))
+    kr = set(tokens(k.get("_rules"), RULE_STOP))
+    roverlap = (len(pr & kr) / len(pr | kr)) if pr and kr else None
+    if dh is None:
+        flag = "similar_check_rules"
+    elif dh > 24:
+        flag = "different_dates"
+    elif jac >= 0.9 and (roverlap is None or roverlap >= 0.10):
+        flag = "same_criteria_likely"
+    else:
+        flag = "similar_check_rules"
+    pair["resolutionMatch"] = flag
+    pair["resolutionDateDiffHours"] = rnd(dh, 1)
+    pair["rulesKeywordOverlap"] = rnd(roverlap, 3)
+    return pair
+
+
+# ---------------------------------------------------------------- snapshot history
+
+def load_history(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            h = json.load(fh)
+        if isinstance(h, dict) and isinstance(h.get("snapshots"), list):
+            return h
+    except Exception:
+        pass
+    return {"snapshots": []}
+
+
+def persistence_label(n):
+    if n <= 1:
+        return "1 run (new)"
+    return "{} runs ({}h)".format(n, int(round((n - 1) * 6)))
+
+
+def update_history(updated, pairs, chosen):
+    path = os.path.join(DOCS, "history.json")
+    hist = load_history(path)
+    snaps = [s for s in hist["snapshots"] if isinstance(s, dict) and s.get("updatedAt")]
+    now = parse_ts(updated)
+    if snaps:
+        last = parse_ts(snaps[-1]["updatedAt"])
+        if last and now and abs((now - last).total_seconds()) / 3600 < SAME_RUN_HOURS:
+            snaps = snaps[:-1]  # same 6h slot re-run: replace
+    pair_ids = [p["pairId"] for p in pairs]
+    pos_ids = [p["pairId"] for p in pairs if (p.get("netSpreadCents") or 0) > 0]
+    mover_ids = ["{}:{}".format(r["venue"], r["marketId"]) for r in chosen]
+    snaps.append({"updatedAt": updated, "pairs": pair_ids, "positiveNetPairs": pos_ids, "markets": mover_ids})
+    snaps = snaps[-HISTORY_KEEP:]
+
+    def consecutive(key, ident):
+        n = 0
+        for s in reversed(snaps):
+            if ident in (s.get(key) or []):
+                n += 1
+            else:
+                break
+        return n
+
+    def first_seen(key, ident):
+        fs = None
+        for s in reversed(snaps):
+            if ident in (s.get(key) or []):
+                fs = s["updatedAt"]
+            else:
+                break
+        return fs
+
+    for p in pairs:
+        n = consecutive("pairs", p["pairId"])
+        p["consecutiveSnapshots"] = n
+        p["persistence"] = persistence_label(n)
+        p["firstSeenAt"] = first_seen("pairs", p["pairId"])
+        pn = consecutive("positiveNetPairs", p["pairId"]) if (p.get("netSpreadCents") or 0) > 0 else 0
+        p["positiveNetConsecutiveSnapshots"] = pn
+    for r in chosen:
+        n = consecutive("markets", "{}:{}".format(r["venue"], r["marketId"]))
+        r["consecutiveSnapshots"] = n
+        r["persistence"] = persistence_label(n)
+    out = {
+        "description": "Rolling snapshot history (last {} runs, ~6h apart) used to compute consecutiveSnapshots. "
+                       "pairs = matched Polymarket<->Kalshi pair IDs; positiveNetPairs = pairs whose estimated net spread was > 0; "
+                       "markets = venue:marketId rows in the top-50 table.".format(HISTORY_KEEP),
+        "snapshotCount": len(snaps),
+        "snapshots": snaps,
+    }
+    write_atomic(path, json.dumps(out, separators=(",", ":"), ensure_ascii=False) + "\n")
+    return len(snaps)
+
+
+def strip_private(r):
+    return {k: v for k, v in r.items() if not k.startswith("_")}
+
+
 def write_atomic(path, text):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="") as fh:
@@ -390,6 +742,27 @@ def main():
     chosen = select(rows_by_venue)
     counts = {v: sum(1 for r in chosen if r["venue"] == v) for v in ("polymarket", "kalshi")}
     updated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    pairs, match_stats = [], {}
+    if "polymarket" in rows_by_venue and "kalshi" in rows_by_venue:
+        try:
+            pairs, match_stats = build_pairs(rows_by_venue)
+        except Exception as err:
+            errors["matching"] = str(err)
+            log("  Cross-venue matching failed: {}".format(err))
+    else:
+        errors["matching"] = "skipped: one venue failed"
+    history_len = update_history(updated, pairs, chosen)
+
+    pairs.sort(key=lambda p: (p["netSpreadCents"] if p["netSpreadCents"] is not None else -999,
+                              p["grossSpreadCents"] if p["grossSpreadCents"] is not None else -999), reverse=True)
+    flag_counts = {}
+    for p in pairs:
+        flag_counts[p["resolutionMatch"]] = flag_counts.get(p["resolutionMatch"], 0) + 1
+    positive_net = sum(1 for p in pairs if (p.get("netSpreadCents") or 0) > 0)
+    pairs_out = pairs[:MAX_PAIRS]
+    chosen_out = [strip_private(r) for r in chosen]
+
     payload = {
         "updatedAt": updated,
         "title": "Polymarket vs Kalshi: Top Markets, 24h Movers and Spreads",
@@ -406,25 +779,41 @@ def main():
             "priceChange24h": "Change in that price over ~24h, in probability points (0-1).",
             "liquidity": "Polymarket: liquidity in USD. Kalshi: open interest in contracts.",
             "selection": "Per venue: 15 highest 24h-volume markets + 10 biggest absolute 24h movers (volume floor applied), topped up by volume to 50.",
+            "crossVenuePairs": "Polymarket Yes/No markets matched to Kalshi markets by IDF-weighted token similarity of normalized titles (Jaccard >= 0.80; years/strikes/dates must be identical; above/below direction must agree; any other unmatched word must be a filler word), one-to-one.",
+            "grossSpreadCents": "Best of two directions: buy YES on one venue and NO on the other at the current best asks. gross = 100 - (YES ask on venue A + NO ask on venue B), in cents per $1 pair. Positive = a price gap before fees.",
+            "netSpreadCents": "Estimated net spread = gross spread minus estimated taker fees on both legs. Kalshi fee estimate: 0.07 x P x (1-P) per contract (standard schedule, multiplier 1). Polymarket fee estimate: feeSchedule.rate x [P x (1-P)]^exponent from each market's public Gamma metadata (0 if feesEnabled is false). Estimates exclude rounding, rebates and slippage.",
+            "liquidityMetrics": "polymarketLiquidityUsd = Polymarket market liquidity (USD). kalshiTopOfBookUsd = size at Kalshi's best price on the leg used x that price (USD). kalshi openInterestContracts = Kalshi open interest. Full order-book depth is not returned by these endpoints, so executableDepthUsd is null.",
+            "resolutionMatch": "Heuristic only: same_criteria_likely = resolution dates within 24h, match score >= 0.90 and rules keyword overlap >= 0.10; different_dates = closest resolution/expiration dates more than 24h apart; similar_check_rules = everything else. Always verify each venue's rules before trading.",
+            "consecutiveSnapshots": "Number of consecutive ~6h snapshots (including this one) in which the pair/market appeared, from docs/history.json.",
         },
         "errors": errors or None,
         "disclaimer": "Informational only. Not financial, investment or trading advice. Not affiliated with Polymarket or Kalshi.",
         "builtBy": "Cobaltfern Tools (built with AI assistance)",
         "actor": "https://apify.com/cobaltfern/prediction-markets-feed",
-        "markets": chosen,
+        "markets": chosen_out,
+        "crossVenue": {
+            "matchedPairs": len(pairs),
+            "pairsShown": len(pairs_out),
+            "positiveNetSpreadPairs": positive_net,
+            "resolutionMatchCounts": flag_counts,
+            "matchingStats": match_stats,
+            "historySnapshots": history_len,
+        },
+        "crossVenuePairs": pairs_out,
     }
     write_atomic(os.path.join(DOCS, "data.json"), json.dumps(payload, indent=1, ensure_ascii=False) + "\n")
 
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=FIELDS, extrasaction="ignore", lineterminator="\n")
+    w = csv.DictWriter(buf, fieldnames=FIELDS + ["consecutiveSnapshots", "persistence"], extrasaction="ignore", lineterminator="\n")
     w.writeheader()
-    for r in chosen:
+    for r in chosen_out:
         w.writerow(r)
     write_atomic(os.path.join(DOCS, "data.csv"), buf.getvalue())
-    write_atomic(os.path.join(DOCS, "meta.json"), json.dumps({"updatedAt": updated, "count": len(chosen), "countsByVenue": counts}, indent=1) + "\n")
+    write_atomic(os.path.join(DOCS, "meta.json"), json.dumps({"updatedAt": updated, "count": len(chosen), "countsByVenue": counts,
+                 "matchedPairs": len(pairs), "historySnapshots": history_len}, indent=1) + "\n")
 
-    log("Wrote {} rows (Polymarket {}, Kalshi {}) in {:.1f}s{}".format(
-        len(chosen), counts["polymarket"], counts["kalshi"], time.time() - t0,
+    log("Wrote {} rows (Polymarket {}, Kalshi {}), {} cross-venue pairs ({} positive net), history {} snapshots, in {:.1f}s{}".format(
+        len(chosen), counts["polymarket"], counts["kalshi"], len(pairs), positive_net, history_len, time.time() - t0,
         "  [partial: {}]".format(", ".join(errors)) if errors else ""))
     return 0
 
