@@ -77,6 +77,16 @@ td.ordcell{padding:6px}
 .method li{margin:3px 0}
 .method .cl{border-left:3px solid var(--line);padding:2px 0 2px 12px;margin:10px 0}
 .method .cl b{color:#fff}
+.pulled{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.conf{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;margin-left:4px;vertical-align:middle}
+.conf.high{background:rgba(63,185,80,.2);color:#7ee08a}
+.conf.medium{background:rgba(245,165,36,.18);color:#ffd58a}
+.conf.check{background:rgba(248,81,73,.18);color:#ff9b95}
+.vt{font-size:12px;color:var(--muted);display:block;margin-top:3px;font-weight:400;text-transform:none;letter-spacing:0}
+.worked{margin:10px 0 6px;padding:12px 14px;border:1px dashed #3a4a5e;border-radius:10px;background:var(--panel2);font-size:14px}
+.worked h3{margin-top:0}
+.worked code{white-space:nowrap}
+.copymsg{font-size:13px;color:var(--accent)}
 @media (max-width:640px){header h1{font-size:21px}}
 </style>
 </head>
@@ -87,6 +97,7 @@ td.ordcell{padding:6px}
   <h1>Polymarket vs Kalshi Tracker: Top Markets, 24h Movers &amp; Spreads</h1>
   <p class="sub">The highest-volume and biggest 24h-moving open markets on Polymarket and Kalshi, from their public APIs. Refreshed every 6 hours by GitHub Actions.</p>
   <p class="fresh" id="freshness">Last successful refresh: …</p>
+  <p class="fresh" id="venuepulls">Venue pull times: …</p>
 </header>
 <div class="stale" id="stalebanner" role="alert"></div>
 
@@ -131,6 +142,8 @@ td.ordcell{padding:6px}
   </select>
   <a class="btn" href="data.csv" download>Download CSV</a>
   <a class="btn" href="data.json" download>Download JSON</a>
+  <button type="button" class="btn" id="copylink" title="Copy a link that opens this page with the current filters and sorting">Copy filtered link</button>
+  <span class="copymsg" id="copymsg" role="status" aria-live="polite"></span>
 </div>
 
 <div class="tblwrap">
@@ -176,8 +189,8 @@ td.ordcell{padding:6px}
     <th data-psort="suma" title="Ordering A: buy YES on Polymarket + buy NO on Kalshi">Ordering A · Poly YES + Kalshi NO</th>
     <th data-psort="sumb" title="Ordering B: buy YES on Kalshi + buy NO on Polymarket">Ordering B · Kalshi YES + Poly NO</th>
     <th>Matched market (Polymarket / Kalshi)</th>
-    <th class="num">Polymarket Yes bid/ask</th>
-    <th class="num">Kalshi Yes bid/ask</th>
+    <th class="num">Polymarket Yes bid/ask<span class="vt" id="pth-poly"></span></th>
+    <th class="num">Kalshi Yes bid/ask<span class="vt" id="pth-kal"></span></th>
     <th class="num" data-psort="pliq" title="Polymarket market liquidity in USD">Poly liquidity</th>
     <th class="num" data-psort="ktob" title="USD size at Kalshi best price on the leg used">Kalshi top of book</th>
     <th data-psort="res">Resolution</th>
@@ -190,6 +203,11 @@ td.ordcell{padding:6px}
 
 <section class="method" id="methodology" aria-label="Methodology and changelog">
 <h2>Methodology &amp; Changelog</h2>
+<div class="worked" id="worked-example">
+<h3>Worked example (illustrative sample pair)</h3>
+<p style="margin:4px 0">Ordering A: Polymarket YES ask <code>42.0¢</code> + Kalshi NO ask <code>54.0¢</code> (= 1 − Kalshi YES bid 46.0¢) = sum <code>$0.960</code>. Gross spread = 100¢ − 96.0¢ = <code>+4.00¢</code>.</p>
+<p style="margin:4px 0">Estimated taker fees: Polymarket 0.04 × 0.42 × 0.58 = <code>0.97¢</code>; Kalshi 0.07 × 0.54 × 0.46 = <code>1.74¢</code>; total <code>2.71¢</code>. Estimated net spread = 4.00¢ − 2.71¢ = <code>+1.29¢</code> per $1 pair, before slippage and depth. Ordering B is computed the same way with Kalshi YES ask + Polymarket NO ask.</p>
+</div>
 <h3>How the data is built</h3>
 <ul>
   <li><strong>Sources:</strong> public, logged-out Polymarket Gamma API and Kalshi public market data API. No accounts, no API keys. Refreshed every 6 hours by GitHub Actions.</li>
@@ -199,10 +217,23 @@ td.ordcell{padding:6px}
   <li><strong>Resolution flag:</strong> a heuristic only (same criteria likely / similar, check rules / different dates). Always read both venues' rules.</li>
   <li><strong>Stable IDs:</strong> markets use <code>polymarket:&lt;id&gt;</code> / <code>kalshi:&lt;ticker&gt;</code>; pairs use <code>pair:&lt;polymarketId&gt;:&lt;kalshiTicker&gt;</code>. IDs stay the same across snapshots.</li>
   <li><strong>Freshness:</strong> the page shows the last successful refresh and its age, and displays an amber warning if the data is older than 8 hours or the last run reported errors.</li>
+  <li><strong>Per-venue pull times:</strong> <code>venueFetchedAt.polymarket</code> and <code>venueFetchedAt.kalshi</code> record the exact UTC time each venue's API pull finished. Every market carries <code>fetchedAtUtc</code> and every matched pair carries <code>polymarketFetchedAtUtc</code> / <code>kalshiFetchedAtUtc</code> (also columns in spreads.csv and data.csv). The venues are pulled one after the other, so prices can be a minute or so apart.</li>
+  <li><strong>Match confidence:</strong> <code>matchConfidence</code> is <code>high</code> when match score ≥ 0.90 and the resolution flag is “same criteria likely”; <code>medium</code> when match score ≥ 0.80 or the flag is “similar, check rules”; <code>check</code> otherwise. It is a heuristic, not a guarantee that both markets resolve the same way.</li>
+  <li><strong>Shareable filters:</strong> the venue, list, search, sort, pair resolution filter, “positive net only” and pair search are kept in the page URL. Use <em>Copy filtered link</em> to share exactly the view you see.</li>
+  <li><strong>Failure policy:</strong> <code>venueStatus</code> records <code>ok</code> or <code>error</code> for each venue. If either venue fails mid-refresh (an exception after retries, or 0 markets returned), or cross-venue matching fails, the update exits with an error <em>before</em> writing anything, so <code>data.json</code>, <code>data.csv</code>, <code>spreads.csv</code>, <code>meta.json</code> and <code>history.json</code> keep the previous complete snapshot. Nothing is replaced with empty or zeroed data; the previous snapshot stays live and the stale-data banner appears once it is more than 8 hours old.</li>
   <li><strong>Snapshots are non-executable:</strong> quotes and depth move between 6-hour runs; nothing here is a live, tradeable quote.</li>
   <li><strong>Downloads:</strong> <a href="data.csv">data.csv</a> (top-50 markets), <a href="spreads.csv">spreads.csv</a> (matched pairs, both orderings), <a href="data.json">data.json</a>, <a href="history.json">history.json</a>. CSV files carry <code>snapshot_utc</code> and <code>id</code> on every row.</li>
 </ul>
 <h3>Changelog</h3>
+<div class="cl"><b>2026-12-20 · v1.3</b>
+  <ul>
+    <li>Per-venue pull timestamps (<code>venueFetchedAt</code>) shown in the header and next to Polymarket / Kalshi prices; stored on every market, pair and CSV row.</li>
+    <li>Match-confidence pill (high / medium / check) next to the match score of every pair; <code>matchConfidence</code> in data.json and spreads.csv.</li>
+    <li>Shareable filter URLs: filters and sorting are synced to the URL; new “Copy filtered link” button.</li>
+    <li>Atomic failure handling: if either venue fails, the previous snapshot is kept unchanged (see Failure policy above); <code>venueStatus</code> recorded.</li>
+    <li>Worked example of the spread and fee math above this section.</li>
+  </ul>
+</div>
 <div class="cl"><b>2026-12-19 · v1.2</b>
   <ul>
     <li>Both YES+NO orderings (A: Polymarket YES + Kalshi NO, B: Kalshi YES + Polymarket NO) shown with combined cost, gross and estimated net spread; cheaper ordering highlighted.</li>
@@ -236,6 +267,15 @@ td.ordcell{padding:6px}
 <script>
 (function(){
   var state = { venue: "all", list: "all", q: "", sort: "rank", dir: 1, rows: [] };
+  var VF = { polymarket: null, kalshi: null };
+  var hydrated = false;
+  function fmtUtc(s){ if(!s) return ""; var d = new Date(s); return isNaN(d) ? String(s) : d.toISOString().slice(11,19) + " UTC"; }
+  function pulledHtml(v){
+    var t = VF[v];
+    if (!t) return "";
+    var name = v === "polymarket" ? "Polymarket" : "Kalshi";
+    return '<div class="pulled" title="' + esc(name + " prices pulled at " + t) + '">pulled ' + esc(fmtUtc(t)) + "</div>";
+  }
   var $ = function(id){ return document.getElementById(id); };
   function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
   function pct(v, d){ return v == null ? '<span class="muted">–</span>' : (v * 100).toFixed(d == null ? 1 : d) + "%"; }
@@ -278,7 +318,7 @@ td.ordcell{padding:6px}
       return (ka - kb) * state.dir;
     });
     var tb = $("rows");
-    if (!rows.length){ tb.innerHTML = '<tr><td colspan="10" class="empty">No markets match these filters.</td></tr>'; return; }
+    if (!rows.length){ tb.innerHTML = '<tr><td colspan="10" class="empty">No markets match these filters.</td></tr>'; syncUrl(); return; }
     tb.innerHTML = rows.map(function(r){
       var out = r.probabilityOf && r.probabilityOf.toLowerCase() !== "yes" ? r.probabilityOf : (r.outcomeLabel || "");
       var p = r.probability == null ? 0 : Math.max(0, Math.min(1, r.probability));
@@ -288,7 +328,7 @@ td.ordcell{padding:6px}
         '<td class="q"><a href="' + esc(r.url) + '" target="_blank" rel="noopener nofollow">' + esc(r.question) + "</a>" +
           (out ? '<div class="out">Outcome: ' + esc(out) + (r.category ? " · " + esc(r.category) : "") + "</div>" : (r.category ? '<div class="out">' + esc(r.category) + "</div>" : "")) + "</td>" +
         '<td class="num">' + pct(r.probability) + '<div class="bar"><i style="width:' + (p * 100).toFixed(1) + '%"></i></div></td>' +
-        '<td class="num">' + cents(r.yesBid) + " / " + cents(r.yesAsk) + "</td>" +
+        '<td class="num">' + cents(r.yesBid) + " / " + cents(r.yesAsk) + pulledHtml(r.venue) + "</td>" +
         '<td class="num">' + (r.spread == null ? "–" : cents(r.spread)) + "</td>" +
         '<td class="num">' + moveCell(r.priceChange24h) + "</td>" +
         '<td class="num">' + fmtVol(r.volume24h, r.volumeUnit) + "</td>" +
@@ -301,6 +341,60 @@ td.ordcell{padding:6px}
       th.setAttribute("data-label", base);
       th.innerHTML = esc(base) + (th.getAttribute("data-sort") === state.sort ? ' <span class="arr">' + (state.dir > 0 ? "▲" : "▼") + "</span>" : "");
     });
+    syncUrl();
+  }
+  // ---------- shareable filter URLs (v1.3) ----------
+  var ps; // declared below (pair filters)
+  function syncUrl(){
+    if (!hydrated || !window.history || !history.replaceState) return;
+    var u = new URLSearchParams();
+    if (state.venue !== "all") u.set("venue", state.venue);
+    if (state.list !== "all") u.set("list", state.list);
+    if (state.q) u.set("q", state.q);
+    if (state.sort !== "rank") u.set("sort", state.sort);
+    if (state.dir !== (state.sort === "rank" || state.sort === "close" || state.sort === "volume" ? 1 : -1)) u.set("dir", state.dir > 0 ? "asc" : "desc");
+    if (ps.res !== "all") u.set("res", ps.res);
+    if (ps.pos) u.set("pos", "1");
+    if (ps.q) u.set("pq", ps.q);
+    if (ps.sort !== "net") u.set("psort", ps.sort);
+    if (ps.dir !== (ps.sort === "res" ? 1 : -1)) u.set("pdir", ps.dir > 0 ? "asc" : "desc");
+    var qs = u.toString();
+    try { history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash); } catch (e) {}
+  }
+  function hydrateUrl(){
+    var u = new URLSearchParams(location.search);
+    var pick = function(name, allowed, dflt){ var v = u.get(name); return v != null && allowed.indexOf(v) >= 0 ? v : dflt; };
+    state.venue = pick("venue", ["all", "polymarket", "kalshi"], "all");
+    state.list = pick("list", ["all", "topVolume", "bigMove24h"], "all");
+    state.q = u.get("q") || "";
+    state.sort = pick("sort", ["rank", "move", "volume", "spread", "probability", "close", "persist"], "rank");
+    state.dir = (state.sort === "rank" || state.sort === "close" || state.sort === "volume") ? 1 : -1;
+    if (u.get("dir") === "asc") state.dir = 1; else if (u.get("dir") === "desc") state.dir = -1;
+    ps.res = pick("res", ["all", "same_criteria_likely", "similar_check_rules", "different_dates"], "all");
+    ps.pos = u.get("pos") === "1";
+    ps.q = u.get("pq") || "";
+    ps.sort = pick("psort", ["net", "gross", "suma", "sumb", "fees", "pliq", "ktob", "persist", "res"], "net");
+    ps.dir = ps.sort === "res" ? 1 : -1;
+    if (u.get("pdir") === "asc") ps.dir = 1; else if (u.get("pdir") === "desc") ps.dir = -1;
+    setSeg("data-venue", state.venue);
+    setSeg("data-list", state.list);
+    $("q").value = state.q;
+    $("sort").value = ["rank","move","volume","spread","probability","close"].indexOf(state.sort) >= 0 ? state.sort : "rank";
+    setSeg("data-res", ps.res);
+    $("posonly").checked = ps.pos;
+    $("pq").value = ps.q;
+    hydrated = true;
+  }
+  function copyLink(){
+    syncUrl();
+    var url = location.href, msg = $("copymsg");
+    function done(ok){ msg.textContent = ok ? "Link copied" : "Copy failed; copy the address bar URL"; setTimeout(function(){ msg.textContent = ""; }, 3000); }
+    function fallback(){
+      try { var ta = document.createElement("textarea"); ta.value = url; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0"; document.body.appendChild(ta); ta.select(); var ok = document.execCommand("copy"); document.body.removeChild(ta); done(ok); }
+      catch (e) { done(false); }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(function(){ done(true); }, fallback);
+    else fallback();
   }
   function setSeg(attr, val){
     Array.prototype.forEach.call(document.querySelectorAll("button[" + attr + "]"), function(b){
@@ -329,7 +423,20 @@ td.ordcell{padding:6px}
   });
 
   // ---------- cross-venue pairs ----------
-  var ps = { res: "all", pos: false, q: "", sort: "net", dir: -1, pairs: [] };
+  ps = { res: "all", pos: false, q: "", sort: "net", dir: -1, pairs: [] };
+  var CONF_LABEL = { high: "High confidence", medium: "Medium confidence", check: "Check match" };
+  var CONF_TIP = {
+    high: "Match score >= 0.90 and resolution flag 'same criteria likely'. Still a heuristic; read both venues' rules.",
+    medium: "Match score >= 0.80 or resolution flag 'similar, check rules'. Read both venues' rules before relying on this pair.",
+    check: "Lower match score or differing details. Check whether both markets really resolve the same way."
+  };
+  function confOf(p){
+    if (p.matchConfidence) return p.matchConfidence;
+    var sc = p.matchScore == null ? 0 : p.matchScore;
+    if (sc >= 0.90 && p.resolutionMatch === "same_criteria_likely") return "high";
+    if (sc >= 0.80 || p.resolutionMatch === "similar_check_rules") return "medium";
+    return "check";
+  }
   var RES_LABEL = { same_criteria_likely: "Same criteria likely", similar_check_rules: "Similar, check rules", different_dates: "Different dates" };
   var RES_TIP = {
     same_criteria_likely: "Heuristic: resolution dates within 24h, high title similarity and overlapping rules keywords. Still verify both venues' rules before trading.",
@@ -396,7 +503,7 @@ td.ordcell{padding:6px}
     });
     $("pcount").textContent = rows.length + " of " + ps.pairs.length + " shown pairs";
     var tb = $("prows");
-    if (!rows.length){ tb.innerHTML = '<tr><td colspan="10" class="empty">No matched pairs for these filters.</td></tr>'; return; }
+    if (!rows.length){ tb.innerHTML = '<tr><td colspan="10" class="empty">No matched pairs for these filters.</td></tr>'; syncUrl(); return; }
     tb.innerHTML = rows.map(function(p){
       var pm = p.polymarket, ka = p.kalshi;
       var net = p.netSpreadCents;
@@ -407,15 +514,16 @@ td.ordcell{padding:6px}
         '<td class="ordcell">' + ordCell(p, "kalshiYes_polyNo") + "</td>" +
         '<td class="pair"><span class="pill polymarket">Polymarket</span> <a href="' + esc(pm.url) + '" target="_blank" rel="noopener nofollow">' + esc(pm.question) + "</a>" +
           '<div style="margin-top:4px"><span class="pill kalshi">Kalshi</span> <a href="' + esc(ka.url) + '" target="_blank" rel="noopener nofollow">' + esc(ka.question) + "</a></div>" +
-          '<div class="out">Match score ' + (p.matchScore == null ? "\u2013" : p.matchScore.toFixed(2)) + "</div></td>" +
-        '<td class="num">' + ba(pm.yesBid, pm.yesAsk) + "</td>" +
-        '<td class="num">' + ba(ka.yesBid, ka.yesAsk) + "</td>" +
+          '<div class="out">Match score ' + (p.matchScore == null ? "\u2013" : p.matchScore.toFixed(2)) + (function(){ var cf = confOf(p); return ' <span class="conf ' + esc(cf) + '" title="' + esc(CONF_TIP[cf] || "") + '">' + esc(CONF_LABEL[cf] || cf) + "</span>"; })() + "</div></td>" +
+        '<td class="num">' + ba(pm.yesBid, pm.yesAsk) + pulledHtml("polymarket") + "</td>" +
+        '<td class="num">' + ba(ka.yesBid, ka.yesAsk) + pulledHtml("kalshi") + "</td>" +
         '<td class="num">' + usd(p.polymarketLiquidityUsd) + "</td>" +
         '<td class="num">' + usd(p.kalshiTopOfBookUsd) + "</td>" +
         '<td><span class="badge ' + esc(p.resolutionMatch) + '" title="' + esc(tip) + '">' + esc(RES_LABEL[p.resolutionMatch] || p.resolutionMatch || "\u2013") + "</span></td>" +
         '<td class="num" title="' + esc(p.firstSeenAt ? "First seen in current streak: " + p.firstSeenAt : "") + '">' + esc(p.persistence || "\u2013") + "</td>" +
       "</tr>";
     }).join("");
+    syncUrl();
   }
   Array.prototype.forEach.call(document.querySelectorAll("button[data-res]"), function(b){
     b.addEventListener("click", function(){
@@ -464,8 +572,17 @@ td.ordcell{padding:6px}
       banner.classList.remove("show");
     }
   }
+  $("copylink").addEventListener("click", copyLink);
+  hydrateUrl();
   fetch("data.json", { cache: "no-cache" }).then(function(r){ if(!r.ok) throw new Error("HTTP " + r.status); return r.json(); }).then(function(d){
     state.rows = d.markets || [];
+    var vf = d.venueFetchedAt || {}, vs = d.venueStatus || {};
+    VF.polymarket = vf.polymarket || null; VF.kalshi = vf.kalshi || null;
+    if (!VF.polymarket || !VF.kalshi) state.rows.forEach(function(r){ if (r.fetchedAtUtc && !VF[r.venue]) VF[r.venue] = r.fetchedAtUtc; });
+    function vtxt(v){ var n = v === "polymarket" ? "Polymarket" : "Kalshi"; return n + " pulled " + (VF[v] ? String(VF[v]).replace("T", " ").replace("Z", " UTC") : "time not recorded") + (vs[v] && vs[v] !== "ok" ? " (" + vs[v] + ")" : ""); }
+    $("venuepulls").textContent = "Venue pull times: " + vtxt("polymarket") + " · " + vtxt("kalshi") + ". Venues are pulled one after the other, so prices are not simultaneous.";
+    $("pth-poly").textContent = VF.polymarket ? "pulled " + fmtUtc(VF.polymarket) : "";
+    $("pth-kal").textContent = VF.kalshi ? "pulled " + fmtUtc(VF.kalshi) : "";
     // Volume units differ (Polymarket USD vs Kalshi contracts): rank each row by 24h volume within its own venue.
     ["polymarket", "kalshi"].forEach(function(v){
       state.rows.filter(function(r){ return r.venue === v; }).sort(function(a, b){ return (b.volume24h || 0) - (a.volume24h || 0); })
