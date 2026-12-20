@@ -8,6 +8,10 @@ liquidity metrics, a resolution-match heuristic flag, and snapshot persistence (
 Both YES+NO orderings of every pair are stored (polyYes_kalshiNo and kalshiYes_polyNo) with their combined cost,
 gross and estimated net spread, and every market and pair carries a stable deterministic id.
 
+v1.3: per-venue pull timestamps (venueFetchedAt), venueStatus, a matchConfidence label on every pair,
+and atomic failure handling: if either venue fails (exception or 0 markets returned) the script exits
+non-zero BEFORE writing anything, so the previous docs/ snapshot stays exactly as it was.
+
 Data sources (public, logged-out, no API key):
   * Polymarket Gamma API: /events/keyset, active events, highest 24h volume first.
   * Kalshi public trade API: /markets?limit=1000&status=open&mve_filter=exclude, sequential pages with
@@ -55,6 +59,7 @@ SPREADS_CSV_FIELDS = [
     "cheaperOrdering", "bestDirection", "bestGrossSpreadCents", "bestEstimatedFeesCents", "bestNetSpreadCents",
     "polymarketFeeRate", "kalshiFeeRate", "resolutionMatch", "resolutionDateDiffHours", "consecutiveSnapshots", "persistence",
     "polymarketUrl", "kalshiUrl", "executable",
+    "matchConfidence", "polymarketFetchedAtUtc", "kalshiFetchedAtUtc",
 ]
 
 FIELDS = [
@@ -757,6 +762,23 @@ def update_history(updated, pairs, chosen):
     return len(snaps)
 
 
+def match_confidence(score, flag):
+    """Match-confidence label (v1.3):
+    high   = matchScore >= 0.90 and resolutionMatch == same_criteria_likely
+    medium = matchScore >= 0.80 or resolutionMatch == similar_check_rules
+    check  = everything else (read both venues' rules before relying on the pair)."""
+    sc = score if score is not None else 0.0
+    if sc >= 0.90 and flag == "same_criteria_likely":
+        return "high"
+    if sc >= 0.80 or flag == "similar_check_rules":
+        return "medium"
+    return "check"
+
+
+def utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def strip_private(r):
     return {k: v for k, v in r.items() if not k.startswith("_")}
 
@@ -772,27 +794,42 @@ def main():
     t0 = time.time()
     os.makedirs(DOCS, exist_ok=True)
     stats, rows_by_venue, errors = {}, {}, {}
+    venue_fetched = {"polymarket": None, "kalshi": None}
+    venue_status = {"polymarket": "error", "kalshi": "error"}
 
     log("Polymarket: fetching top events by 24h volume...")
     try:
         rows, st = fetch_polymarket()
+        venue_fetched["polymarket"] = utc_now()
+        if not rows:
+            raise RuntimeError("0 markets returned")
         rows_by_venue["polymarket"], stats["polymarket"] = rows, st
+        venue_status["polymarket"] = "ok"
         log("  Polymarket: {} open markets from {} events ({} pages)".format(st["markets"], st["events"], st["pages"]))
     except Exception as err:
         errors["polymarket"] = str(err)
+        venue_fetched["polymarket"] = venue_fetched["polymarket"] or utc_now()
         log("  Polymarket failed: {}".format(err))
 
     log("Kalshi: scanning open non-MVE markets sequentially...")
     try:
         rows, st = fetch_kalshi()
+        venue_fetched["kalshi"] = utc_now()
+        if not rows:
+            raise RuntimeError("0 markets returned")
         rows_by_venue["kalshi"], stats["kalshi"] = rows, st
+        venue_status["kalshi"] = "ok"
         log("  Kalshi: {} open markets ({} seen, {} pages, complete={})".format(st["markets"], st["marketsSeen"], st["pages"], st["complete"]))
     except Exception as err:
         errors["kalshi"] = str(err)
+        venue_fetched["kalshi"] = venue_fetched["kalshi"] or utc_now()
         log("  Kalshi failed: {}".format(err))
 
-    if not rows_by_venue:
-        log("Both venues failed; leaving existing docs/ data untouched.")
+    # v1.3 atomic failure policy: if EITHER venue failed (exception or 0 markets), do not touch any
+    # docs/ output (data.json, data.csv, spreads.csv, meta.json, history.json). The previous snapshot
+    # stays published unchanged and simply ages; the page shows its stale-data banner once it is > 8h old.
+    if venue_status["polymarket"] != "ok" or venue_status["kalshi"] != "ok":
+        log("Venue failure (venueStatus={}); exit 1 without overwriting existing docs/ data.".format(venue_status))
         return 1
 
     chosen = select(rows_by_venue)
@@ -808,6 +845,9 @@ def main():
             log("  Cross-venue matching failed: {}".format(err))
     else:
         errors["matching"] = "skipped: one venue failed"
+    if "matching" in errors:
+        log("Cross-venue matching failed; exit 1 without overwriting existing docs/ data.")
+        return 1
     history_len = update_history(updated, pairs, chosen)
 
     pairs.sort(key=lambda p: (p["netSpreadCents"] if p["netSpreadCents"] is not None else -999,
@@ -820,13 +860,21 @@ def main():
     chosen_out = [strip_private(r) for r in chosen]
     for r in chosen_out:
         r["id"] = "{}:{}".format(r["venue"], r["marketId"])
+        r["fetchedAtUtc"] = venue_fetched.get(r["venue"])
+    conf_counts = {}
     for pr_ in pairs_out:
         pr_.setdefault("id", "pair:{}:{}".format(pr_["polymarket"]["marketId"], pr_["kalshi"]["marketId"]))
+        pr_["matchConfidence"] = match_confidence(pr_.get("matchScore"), pr_.get("resolutionMatch"))
+        conf_counts[pr_["matchConfidence"]] = conf_counts.get(pr_["matchConfidence"], 0) + 1
+        pr_["polymarketFetchedAtUtc"] = venue_fetched["polymarket"]
+        pr_["kalshiFetchedAtUtc"] = venue_fetched["kalshi"]
 
     payload = {
         "updatedAt": updated,
         "snapshotUtc": updated,
-        "schemaVersion": "1.2",
+        "schemaVersion": "1.3",
+        "venueFetchedAt": venue_fetched,
+        "venueStatus": venue_status,
         "executable": False,
         "title": "Polymarket vs Kalshi: Top Markets, 24h Movers and Spreads",
         "count": len(chosen),
@@ -850,6 +898,9 @@ def main():
             "consecutiveSnapshots": "Number of consecutive ~6h snapshots (including this one) in which the pair/market appeared, from docs/history.json.",
             "orderings": "orderings.polyYes_kalshiNo = buy YES on Polymarket (buyPolyYesAsk) + buy NO on Kalshi (buyKalshiNoAsk = 1 - Kalshi YES bid); orderings.kalshiYes_polyNo = buy YES on Kalshi (buyKalshiYesAsk) + buy NO on Polymarket (buyPolyNoAsk = 1 - Polymarket YES bid). sumCost is the combined cost of both legs in dollars per $1 payout; gross = 100 - sumCost x 100 cents; net = gross minus estimated taker fees on both legs. cheaperOrdering names the ordering with the lower sumCost. Top-level direction/grossSpreadCents/netSpreadCents describe the better ordering.",
             "id": "Stable deterministic row id: markets use <venue>:<marketId> (polymarket:<id> / kalshi:<ticker>); pairs use pair:<polymarketId>:<kalshiTicker>.",
+            "venueFetchedAt": "venueFetchedAt.{polymarket,kalshi} = exact UTC time each venue's public API pull finished. Each market carries fetchedAtUtc (its venue's pull time); each pair carries polymarketFetchedAtUtc and kalshiFetchedAtUtc. The two venues are pulled one after the other, so their prices are not simultaneous.",
+            "venueStatus": "venueStatus.{polymarket,kalshi} = ok | error. If either venue fails (exception or 0 markets returned) the run exits non-zero before writing, so the previous snapshot stays published unchanged.",
+            "matchConfidence": "high = matchScore >= 0.90 and resolutionMatch same_criteria_likely; medium = matchScore >= 0.80 or resolutionMatch similar_check_rules; check = everything else. Heuristic only.",
             "executable": "false: 6-hour snapshot, non-executable reference data. Quotes and depth move between runs.",
         },
         "errors": errors or None,
@@ -864,13 +915,14 @@ def main():
             "resolutionMatchCounts": flag_counts,
             "matchingStats": match_stats,
             "historySnapshots": history_len,
+            "matchConfidenceCounts": conf_counts,
         },
         "crossVenuePairs": pairs_out,
     }
     write_atomic(os.path.join(DOCS, "data.json"), json.dumps(payload, indent=1, ensure_ascii=False) + "\n")
 
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=["snapshot_utc", "id"] + FIELDS + ["consecutiveSnapshots", "persistence"], extrasaction="ignore", lineterminator="\n")
+    w = csv.DictWriter(buf, fieldnames=["snapshot_utc", "id"] + FIELDS + ["consecutiveSnapshots", "persistence", "fetchedAtUtc"], extrasaction="ignore", lineterminator="\n")
     w.writeheader()
     for r in chosen_out:
         w.writerow(dict(r, snapshot_utc=updated))
@@ -900,14 +952,18 @@ def main():
             "consecutiveSnapshots": pr_["consecutiveSnapshots"], "persistence": pr_["persistence"],
             "polymarketUrl": pr_["polymarket"]["url"], "kalshiUrl": pr_["kalshi"]["url"],
             "executable": "false",
+            "matchConfidence": pr_.get("matchConfidence"),
+            "polymarketFetchedAtUtc": pr_.get("polymarketFetchedAtUtc"), "kalshiFetchedAtUtc": pr_.get("kalshiFetchedAtUtc"),
         })
     write_atomic(os.path.join(DOCS, "spreads.csv"), buf.getvalue())
     write_atomic(os.path.join(DOCS, "meta.json"), json.dumps({"updatedAt": updated, "count": len(chosen), "countsByVenue": counts,
-                 "matchedPairs": len(pairs), "historySnapshots": history_len}, indent=1) + "\n")
+                 "matchedPairs": len(pairs), "historySnapshots": history_len, "venueFetchedAt": venue_fetched,
+                 "venueStatus": venue_status, "matchConfidenceCounts": conf_counts}, indent=1) + "\n")
 
     log("Wrote {} rows (Polymarket {}, Kalshi {}), {} cross-venue pairs ({} positive net), history {} snapshots, in {:.1f}s{}".format(
         len(chosen), counts["polymarket"], counts["kalshi"], len(pairs), positive_net, history_len, time.time() - t0,
         "  [partial: {}]".format(", ".join(errors)) if errors else ""))
+    log("  venueFetchedAt {} venueStatus {} matchConfidence {}".format(venue_fetched, venue_status, conf_counts))
     return 0
 
 
