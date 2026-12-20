@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0f14'/%3E%3Cpath d='M12 40l14-14 10 8 16-18' stroke='%233fb98a' stroke-width='6' fill='none'/%3E%3C/svg%3E">
 <title>Polymarket vs Kalshi Tracker: Top Markets, 24h Movers &amp; Spreads | Cobaltfern Tools</title>
 <meta name="description" content="Live tracker of the top Polymarket and Kalshi prediction markets by 24h volume and biggest 24h moves, with implied probability, bid/ask spread and volume. Refreshed every 6 hours. Free JSON and CSV.">
 <meta name="robots" content="index,follow">
@@ -59,6 +60,23 @@ h2{font-size:20px;margin:30px 0 6px}
 td.pair{min-width:300px}
 td.pair .out{color:var(--muted);font-size:12px}
 .pos{color:var(--up);font-weight:600}.neg{color:var(--muted)}
+.stale{display:none;margin:14px 0 0;padding:10px 14px;border-radius:10px;border:1px solid #8a6a1f;background:rgba(245,165,36,.14);color:#ffd58a;font-size:14px}
+.stale.show{display:block}
+.fresh{margin:6px 0 0;font-size:13px;color:var(--muted)}
+.snapbadge{display:inline-block;margin:0 0 10px;padding:6px 12px;border-radius:999px;border:1px solid #3a4a5e;background:var(--panel2);color:#cfd8e3;font-size:13px;font-weight:600}
+.ord{font-size:12px;line-height:1.45;white-space:nowrap}
+.ord .sum{font-size:14px;font-weight:700;color:var(--text)}
+.ord.best{outline:2px solid var(--accent);outline-offset:-2px;background:rgba(63,185,138,.08);border-radius:6px}
+td.ordcell{padding:6px}
+.ord .posnet{color:var(--up);font-weight:700}
+.ord .tag2{display:inline-block;font-size:11px;padding:1px 6px;border-radius:999px;background:rgba(63,185,138,.2);color:#7fe0b5;font-weight:600;margin-left:4px}
+.method{margin-top:30px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.method h2{margin-top:0}
+.method h3{font-size:15px;margin:16px 0 6px}
+.method ul{margin:4px 0 8px;padding-left:20px}
+.method li{margin:3px 0}
+.method .cl{border-left:3px solid var(--line);padding:2px 0 2px 12px;margin:10px 0}
+.method .cl b{color:#fff}
 @media (max-width:640px){header h1{font-size:21px}}
 </style>
 </head>
@@ -68,7 +86,9 @@ td.pair .out{color:var(--muted);font-size:12px}
   <div class="brand">Cobaltfern Tools · Free live data</div>
   <h1>Polymarket vs Kalshi Tracker: Top Markets, 24h Movers &amp; Spreads</h1>
   <p class="sub">The highest-volume and biggest 24h-moving open markets on Polymarket and Kalshi, from their public APIs. Refreshed every 6 hours by GitHub Actions.</p>
+  <p class="fresh" id="freshness">Last successful refresh: …</p>
 </header>
+<div class="stale" id="stalebanner" role="alert"></div>
 
 <section class="cta" aria-label="Get the full feed">
   <div class="txt"><strong>Need hourly alerts, custom filters, or MCP access for your AI agent?</strong><br>
@@ -80,7 +100,7 @@ td.pair .out{color:var(--muted);font-size:12px}
 </section>
 
 <div class="stats">
-  <div class="stat"><div class="k">Last updated (UTC)</div><div class="v" id="s-updated">…</div></div>
+  <div class="stat"><div class="k">Last successful refresh (UTC)</div><div class="v" id="s-updated">…</div><div class="muted" id="s-age" style="font-size:12px"></div></div>
   <div class="stat"><div class="k">Markets shown</div><div class="v" id="s-count">…</div></div>
   <div class="stat"><div class="k">Polymarket / Kalshi rows</div><div class="v" id="s-venues">…</div></div>
   <div class="stat"><div class="k">Open markets scanned</div><div class="v" id="s-scanned">…</div></div>
@@ -134,7 +154,8 @@ td.pair .out{color:var(--muted);font-size:12px}
 
 <section id="crossvenue" aria-label="Cross-venue spreads">
 <h2>Cross-venue spreads: Polymarket vs Kalshi</h2>
-<p class="note">Overlapping markets matched by normalized-title similarity. <strong>Gross spread</strong> = best of two directions (buy YES on one venue + NO on the other at current best asks), in cents per $1 pair. <strong>Est. net spread</strong> subtracts estimated taker fees on both legs (Kalshi standard 0.07 × P × (1−P); Polymarket per-market fee rate from its public metadata). Liquidity columns show only what the public APIs return: Polymarket market liquidity (USD) and the USD size at Kalshi's best price on the leg used. Full order-book depth is not available, so always check the books. <strong>Resolution</strong> is a heuristic; hover a badge and read both venues' rules before trading. <strong>Persistence</strong> = consecutive ~6h snapshots the pair has been matched. <a href="history.json">history.json</a></p>
+<div><span class="snapbadge" id="snapbadge">6-hour snapshot · Non-executable reference data (quotes and depth move between runs)</span></div>
+<p class="note">Overlapping markets matched by normalized-title similarity. Each pair shows <strong>both orderings</strong> side by side: <strong>A</strong> = buy YES on Polymarket + buy NO on Kalshi, <strong>B</strong> = buy YES on Kalshi + buy NO on Polymarket, each with the combined cost (sum) of both legs per $1 payout. The cheaper ordering is outlined in green; a positive estimated net spread is shown in green. <strong>Gross spread</strong> = 100¢ − combined cost, in cents per $1 pair. <strong>Est. net spread</strong> subtracts estimated taker fees on both legs (Kalshi standard 0.07 × P × (1−P); Polymarket per-market fee rate from its public metadata). Liquidity columns show only what the public APIs return: Polymarket market liquidity (USD) and the USD size at Kalshi's best price on the leg used. Full order-book depth is not available, so always check the books. <strong>Resolution</strong> is a heuristic; hover a badge and read both venues' rules before trading. <strong>Persistence</strong> = consecutive ~6h snapshots the pair has been matched. <a href="history.json">history.json</a></p>
 <div class="controls">
   <div class="seg" role="group" aria-label="Filter pairs by resolution flag">
     <button data-res="all" class="on">All pairs</button>
@@ -145,25 +166,63 @@ td.pair .out{color:var(--muted);font-size:12px}
   <label class="muted"><input type="checkbox" id="posonly"> Positive net spread only</label>
   <input type="search" id="pq" placeholder="Search matched pairs…" aria-label="Search matched pairs">
   <span class="muted" id="pcount"></span>
+  <a class="btn" href="spreads.csv" download>Download spreads CSV</a>
   <a class="btn" href="data.json" download>Download JSON</a>
 </div>
 <div class="tblwrap">
 <table id="ptbl">
   <thead><tr>
-    <th class="num" data-psort="net">Est. net spread</th>
-    <th class="num" data-psort="gross">Gross spread</th>
-    <th class="num" data-psort="fees">Est. fees</th>
+    <th class="num" data-psort="net" title="Best of the two orderings">Best est. net spread</th>
+    <th data-psort="suma" title="Ordering A: buy YES on Polymarket + buy NO on Kalshi">Ordering A · Poly YES + Kalshi NO</th>
+    <th data-psort="sumb" title="Ordering B: buy YES on Kalshi + buy NO on Polymarket">Ordering B · Kalshi YES + Poly NO</th>
     <th>Matched market (Polymarket / Kalshi)</th>
     <th class="num">Polymarket Yes bid/ask</th>
     <th class="num">Kalshi Yes bid/ask</th>
-    <th>Direction</th>
     <th class="num" data-psort="pliq" title="Polymarket market liquidity in USD">Poly liquidity</th>
     <th class="num" data-psort="ktob" title="USD size at Kalshi best price on the leg used">Kalshi top of book</th>
     <th data-psort="res">Resolution</th>
     <th class="num" data-psort="persist">Persistence</th>
   </tr></thead>
-  <tbody id="prows"><tr><td colspan="11" class="empty">Loading…</td></tr></tbody>
+  <tbody id="prows"><tr><td colspan="10" class="empty">Loading…</td></tr></tbody>
 </table>
+</div>
+</section>
+
+<section class="method" id="methodology" aria-label="Methodology and changelog">
+<h2>Methodology &amp; Changelog</h2>
+<h3>How the data is built</h3>
+<ul>
+  <li><strong>Sources:</strong> public, logged-out Polymarket Gamma API and Kalshi public market data API. No accounts, no API keys. Refreshed every 6 hours by GitHub Actions.</li>
+  <li><strong>Top 50:</strong> per venue, the 15 highest 24h-volume markets and the 10 biggest absolute 24h movers (volume floor applied), topped up by volume. Polymarket volume is USD; Kalshi volume is contracts.</li>
+  <li><strong>Cross-venue matching:</strong> Polymarket Yes/No markets are matched one-to-one to Kalshi markets by IDF-weighted token similarity of normalized titles (Jaccard ≥ 0.80). Years, strikes and deadline dates must be identical, above/below direction must agree, and any other unmatched word must be a filler word.</li>
+  <li><strong>Orderings:</strong> A = buy YES on Polymarket at its YES ask + buy NO on Kalshi (NO ask ≈ 1 − Kalshi YES bid). B = buy YES on Kalshi at its YES ask + buy NO on Polymarket (NO ask ≈ 1 − Polymarket YES bid). Combined cost = sum of both legs. Gross spread = 100¢ − cost. Estimated net spread = gross − estimated taker fees on both legs (Kalshi 0.07 × P × (1−P); Polymarket per-market fee rate from public metadata).</li>
+  <li><strong>Resolution flag:</strong> a heuristic only (same criteria likely / similar, check rules / different dates). Always read both venues' rules.</li>
+  <li><strong>Stable IDs:</strong> markets use <code>polymarket:&lt;id&gt;</code> / <code>kalshi:&lt;ticker&gt;</code>; pairs use <code>pair:&lt;polymarketId&gt;:&lt;kalshiTicker&gt;</code>. IDs stay the same across snapshots.</li>
+  <li><strong>Freshness:</strong> the page shows the last successful refresh and its age, and displays an amber warning if the data is older than 8 hours or the last run reported errors.</li>
+  <li><strong>Snapshots are non-executable:</strong> quotes and depth move between 6-hour runs; nothing here is a live, tradeable quote.</li>
+  <li><strong>Downloads:</strong> <a href="data.csv">data.csv</a> (top-50 markets), <a href="spreads.csv">spreads.csv</a> (matched pairs, both orderings), <a href="data.json">data.json</a>, <a href="history.json">history.json</a>. CSV files carry <code>snapshot_utc</code> and <code>id</code> on every row.</li>
+</ul>
+<h3>Changelog</h3>
+<div class="cl"><b>2026-12-19 · v1.2</b>
+  <ul>
+    <li>Both YES+NO orderings (A: Polymarket YES + Kalshi NO, B: Kalshi YES + Polymarket NO) shown with combined cost, gross and estimated net spread; cheaper ordering highlighted.</li>
+    <li>Stable <code>id</code> on every market and matched pair in JSON and CSV.</li>
+    <li>Visible “6-hour snapshot · Non-executable reference data” label above the cross-venue table.</li>
+    <li>Last successful refresh with relative age in the header; amber stale-data banner when data is older than 8 hours or errors were reported.</li>
+    <li>Flat timestamped CSV: <code>snapshot_utc</code> + <code>id</code> added to data.csv; new spreads.csv for matched pairs.</li>
+    <li>This Methodology &amp; Changelog section.</li>
+  </ul>
+</div>
+<div class="cl"><b>2026-12-19 · v1.1</b>
+  <ul>
+    <li>Cross-venue Polymarket ↔ Kalshi matched pairs with gross and estimated net spread after taker fees, liquidity / top-of-book metrics, resolution-match flags, and snapshot persistence from rolling history.</li>
+    <li>Matching tightened: years/strikes/dates must be identical, above/below direction must agree, so opposite price brackets are not paired.</li>
+  </ul>
+</div>
+<div class="cl"><b>2026-12-19 · v1.0</b>
+  <ul>
+    <li>Initial release: top 50 Polymarket and Kalshi markets by 24h volume and 24h moves, with probability, bid/ask spread, 6-hour refresh, JSON and CSV downloads.</li>
+  </ul>
 </div>
 </section>
 
@@ -281,9 +340,36 @@ td.pair .out{color:var(--muted);font-size:12px}
   function usd(v){ if (v == null) return '<span class="muted">\u2013</span>'; return "$" + (v >= 1e6 ? (v/1e6).toFixed(2) + "M" : v >= 1e3 ? (v/1e3).toFixed(1) + "K" : v.toFixed(0)); }
   function ba(b, a){ function f(x){ return x == null ? "\u2013" : (x*100).toFixed(1) + "\u00a2"; } return f(b) + " / " + f(a); }
   var DIRS = { buy_yes_polymarket__buy_no_kalshi: "Buy YES Polymarket + NO Kalshi", buy_yes_kalshi__buy_no_polymarket: "Buy YES Kalshi + NO Polymarket" };
+  function px(v){ return v == null ? "\u2013" : (v * 100).toFixed(1) + "\u00a2"; }
+  function ordOf(p, key){
+    var o = p.orderings && p.orderings[key];
+    if (o) return o;
+    // Fallback for older snapshots without orderings.
+    var pm = p.polymarket || {}, ka = p.kalshi || {}, yes, no, o2 = {};
+    if (key === "polyYes_kalshiNo") { yes = pm.yesAsk; no = ka.yesBid == null ? null : 1 - ka.yesBid; o2.buyPolyYesAsk = yes; o2.buyKalshiNoAsk = no; }
+    else { yes = ka.yesAsk; no = pm.yesBid == null ? null : 1 - pm.yesBid; o2.buyKalshiYesAsk = yes; o2.buyPolyNoAsk = no; }
+    if (yes != null && no != null && yes > 0 && no > 0) { o2.sumCost = yes + no; o2.grossSpreadCents = (1 - yes - no) * 100; }
+    return o2;
+  }
+  function ordCell(p, key){
+    var o = ordOf(p, key);
+    var best = p.cheaperOrdering ? p.cheaperOrdering === key : (p.direction === (key === "polyYes_kalshiNo" ? "buy_yes_polymarket__buy_no_kalshi" : "buy_yes_kalshi__buy_no_polymarket"));
+    var legs = key === "polyYes_kalshiNo"
+      ? "Poly YES " + px(o.buyPolyYesAsk) + " + Kalshi NO " + px(o.buyKalshiNoAsk)
+      : "Kalshi YES " + px(o.buyKalshiYesAsk) + " + Poly NO " + px(o.buyPolyNoAsk);
+    var netPos = o.netSpreadCents != null && o.netSpreadCents > 0;
+    return '<div class="ord' + (best ? " best" : "") + '">' +
+      '<div>Sum <span class="sum">' + (o.sumCost == null ? "\u2013" : "$" + o.sumCost.toFixed(3)) + "</span>" + (best ? '<span class="tag2">cheaper</span>' : "") + "</div>" +
+      '<div class="muted">' + legs + "</div>" +
+      '<div>Gross ' + c(o.grossSpreadCents, 1) + ' · Net <span class="' + (netPos ? "posnet" : "muted") + '">' + c(o.netSpreadCents, 2) + "</span></div>" +
+      (o.estimatedFeesCents != null ? '<div class="muted">Est. fees ' + o.estimatedFeesCents.toFixed(2) + "\u00a2</div>" : "") +
+      "</div>";
+  }
   function pkey(p){
     switch(ps.sort){
       case "gross": return p.grossSpreadCents;
+      case "suma": { var a = ordOf(p, "polyYes_kalshiNo"); return a.sumCost == null ? null : -a.sumCost; }
+      case "sumb": { var b = ordOf(p, "kalshiYes_polyNo"); return b.sumCost == null ? null : -b.sumCost; }
       case "fees": return p.estimatedFeesCents;
       case "pliq": return p.polymarketLiquidityUsd;
       case "ktob": return p.kalshiTopOfBookUsd;
@@ -310,21 +396,20 @@ td.pair .out{color:var(--muted);font-size:12px}
     });
     $("pcount").textContent = rows.length + " of " + ps.pairs.length + " shown pairs";
     var tb = $("prows");
-    if (!rows.length){ tb.innerHTML = '<tr><td colspan="11" class="empty">No matched pairs for these filters.</td></tr>'; return; }
+    if (!rows.length){ tb.innerHTML = '<tr><td colspan="10" class="empty">No matched pairs for these filters.</td></tr>'; return; }
     tb.innerHTML = rows.map(function(p){
       var pm = p.polymarket, ka = p.kalshi;
       var net = p.netSpreadCents;
       var tip = (RES_TIP[p.resolutionMatch] || "") + (p.resolutionDateDiffHours != null ? " Closest resolution-date difference: " + p.resolutionDateDiffHours + "h." : "") + (p.rulesKeywordOverlap != null ? " Rules keyword overlap: " + p.rulesKeywordOverlap + "." : "");
       return "<tr>" +
         '<td class="num ' + (net == null ? "" : net > 0 ? "pos" : "neg") + '">' + c(net, 2) + "</td>" +
-        '<td class="num">' + c(p.grossSpreadCents, 1) + (p.grossSpreadPct != null && p.grossSpreadCents > 0 ? '<div class="out muted">' + p.grossSpreadPct.toFixed(1) + "% of cost</div>" : "") + "</td>" +
-        '<td class="num muted">' + (p.estimatedFeesCents == null ? "\u2013" : p.estimatedFeesCents.toFixed(2) + "\u00a2") + "</td>" +
+        '<td class="ordcell">' + ordCell(p, "polyYes_kalshiNo") + "</td>" +
+        '<td class="ordcell">' + ordCell(p, "kalshiYes_polyNo") + "</td>" +
         '<td class="pair"><span class="pill polymarket">Polymarket</span> <a href="' + esc(pm.url) + '" target="_blank" rel="noopener nofollow">' + esc(pm.question) + "</a>" +
           '<div style="margin-top:4px"><span class="pill kalshi">Kalshi</span> <a href="' + esc(ka.url) + '" target="_blank" rel="noopener nofollow">' + esc(ka.question) + "</a></div>" +
           '<div class="out">Match score ' + (p.matchScore == null ? "\u2013" : p.matchScore.toFixed(2)) + "</div></td>" +
         '<td class="num">' + ba(pm.yesBid, pm.yesAsk) + "</td>" +
         '<td class="num">' + ba(ka.yesBid, ka.yesAsk) + "</td>" +
-        '<td class="muted" style="font-size:12px">' + esc(DIRS[p.direction] || "\u2013") + "</td>" +
         '<td class="num">' + usd(p.polymarketLiquidityUsd) + "</td>" +
         '<td class="num">' + usd(p.kalshiTopOfBookUsd) + "</td>" +
         '<td><span class="badge ' + esc(p.resolutionMatch) + '" title="' + esc(tip) + '">' + esc(RES_LABEL[p.resolutionMatch] || p.resolutionMatch || "\u2013") + "</span></td>" +
@@ -349,6 +434,36 @@ td.pair .out{color:var(--muted);font-size:12px}
       renderPairs();
     });
   });
+  function relAge(ms){
+    var m = Math.max(0, Math.round(ms / 60000));
+    if (m < 60) return m + " min ago";
+    var h = Math.floor(m / 60), r = m % 60;
+    if (h < 48) return h + "h " + r + "m ago";
+    return Math.floor(h / 24) + " days ago";
+  }
+  function freshness(d, loadErr){
+    var banner = $("stalebanner"), reasons = [];
+    var u = d && d.updatedAt ? new Date(d.updatedAt) : null;
+    if (loadErr || !u || isNaN(u)) {
+      $("freshness").textContent = "Last successful refresh: unknown (data could not be loaded)";
+      reasons.push("The latest data file could not be loaded.");
+    } else {
+      var age = Date.now() - u.getTime();
+      var txt = u.toISOString().slice(0,16).replace("T"," ") + " UTC (" + relAge(age) + ")";
+      $("freshness").textContent = "Last successful refresh: " + txt;
+      $("s-age").textContent = relAge(age);
+      if (age > 8 * 3600 * 1000) reasons.push("The data is " + relAge(age).replace(" ago","") + " old (expected refresh every 6 hours).");
+      var errs = d.errors;
+      var errKeys = errs ? (Array.isArray(errs) ? errs : (typeof errs === "object" ? Object.keys(errs).map(function(k){ return k + ": " + errs[k]; }) : [String(errs)])) : [];
+      if (errKeys.length) reasons.push("The last run reported errors (" + errKeys.join("; ") + "), so part of the data may be missing or out of date.");
+    }
+    if (reasons.length) {
+      banner.innerHTML = "<strong>Stale or incomplete data:</strong> " + reasons.map(esc).join(" ") + " Treat the numbers below with caution.";
+      banner.classList.add("show");
+    } else {
+      banner.classList.remove("show");
+    }
+  }
   fetch("data.json", { cache: "no-cache" }).then(function(r){ if(!r.ok) throw new Error("HTTP " + r.status); return r.json(); }).then(function(d){
     state.rows = d.markets || [];
     // Volume units differ (Polymarket USD vs Kalshi contracts): rank each row by 24h volume within its own venue.
@@ -356,6 +471,7 @@ td.pair .out{color:var(--muted);font-size:12px}
       state.rows.filter(function(r){ return r.venue === v; }).sort(function(a, b){ return (b.volume24h || 0) - (a.volume24h || 0); })
         .forEach(function(r, i){ r._volRank = i + 1; });
     });
+    freshness(d, false);
     var u = d.updatedAt ? new Date(d.updatedAt) : null;
     $("s-updated").textContent = u && !isNaN(u) ? u.toISOString().slice(0,16).replace("T"," ") : "–";
     $("s-count").textContent = state.rows.length;
@@ -370,6 +486,7 @@ td.pair .out{color:var(--muted);font-size:12px}
     renderPairs();
     render();
   }).catch(function(err){
+    freshness(null, true);
     $("rows").innerHTML = '<tr><td colspan="10" class="empty">Could not load data.json (' + esc(err.message) + '). Try <a href="data.csv">data.csv</a>.</td></tr>';
   });
 })();
