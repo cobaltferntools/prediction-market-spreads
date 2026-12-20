@@ -30,7 +30,7 @@ jobs:
         run: |
           git config user.name "Cobaltfern Tools"
           git config user.email "370418016+cobaltferntools@users.noreply.github.com"
-          git add docs/data.json docs/data.csv docs/meta.json
+          git add docs/data.json docs/data.csv docs/meta.json docs/history.json
           if git diff --cached --quiet; then
             echo "No data changes."
             exit 0
