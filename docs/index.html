@@ -50,6 +50,15 @@ td.q .out{color:var(--muted);font-size:12px}
 footer{margin-top:26px;color:var(--muted);font-size:13px}
 footer p{margin:6px 0}
 .empty{padding:24px;text-align:center;color:var(--muted)}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;cursor:help}
+.badge.same_criteria_likely{background:rgba(63,185,80,.16);color:#7ee787}
+.badge.similar_check_rules{background:rgba(245,165,36,.16);color:#ffc766}
+.badge.different_dates{background:rgba(248,81,73,.16);color:#ff9b95}
+h2{font-size:20px;margin:30px 0 6px}
+.note{color:var(--muted);font-size:13px;margin:4px 0 10px}
+td.pair{min-width:300px}
+td.pair .out{color:var(--muted);font-size:12px}
+.pos{color:var(--up);font-weight:600}.neg{color:var(--muted)}
 @media (max-width:640px){header h1{font-size:21px}}
 </style>
 </head>
@@ -75,6 +84,8 @@ footer p{margin:6px 0}
   <div class="stat"><div class="k">Markets shown</div><div class="v" id="s-count">…</div></div>
   <div class="stat"><div class="k">Polymarket / Kalshi rows</div><div class="v" id="s-venues">…</div></div>
   <div class="stat"><div class="k">Open markets scanned</div><div class="v" id="s-scanned">…</div></div>
+  <div class="stat"><div class="k">Cross-venue matched pairs</div><div class="v" id="s-pairs">…</div></div>
+  <div class="stat"><div class="k">Pairs with positive est. net spread</div><div class="v" id="s-posnet">…</div></div>
 </div>
 
 <div class="controls">
@@ -114,10 +125,47 @@ footer p{margin:6px 0}
     <th class="num" data-sort="move">24h Move</th>
     <th class="num" data-sort="volume">24h Volume</th>
     <th data-sort="close">Closes (UTC)</th>
+    <th class="num" data-sort="persist" title="Consecutive ~6h snapshots this market has been listed">Persistence</th>
   </tr></thead>
-  <tbody id="rows"><tr><td colspan="9" class="empty">Loading live data…</td></tr></tbody>
+  <tbody id="rows"><tr><td colspan="10" class="empty">Loading live data…</td></tr></tbody>
 </table>
 </div>
+
+
+<section id="crossvenue" aria-label="Cross-venue spreads">
+<h2>Cross-venue spreads: Polymarket vs Kalshi</h2>
+<p class="note">Overlapping markets matched by normalized-title similarity. <strong>Gross spread</strong> = best of two directions (buy YES on one venue + NO on the other at current best asks), in cents per $1 pair. <strong>Est. net spread</strong> subtracts estimated taker fees on both legs (Kalshi standard 0.07 × P × (1−P); Polymarket per-market fee rate from its public metadata). Liquidity columns show only what the public APIs return: Polymarket market liquidity (USD) and the USD size at Kalshi's best price on the leg used. Full order-book depth is not available, so always check the books. <strong>Resolution</strong> is a heuristic; hover a badge and read both venues' rules before trading. <strong>Persistence</strong> = consecutive ~6h snapshots the pair has been matched. <a href="history.json">history.json</a></p>
+<div class="controls">
+  <div class="seg" role="group" aria-label="Filter pairs by resolution flag">
+    <button data-res="all" class="on">All pairs</button>
+    <button data-res="same_criteria_likely">Same criteria likely</button>
+    <button data-res="similar_check_rules">Similar, check rules</button>
+    <button data-res="different_dates">Different dates</button>
+  </div>
+  <label class="muted"><input type="checkbox" id="posonly"> Positive net spread only</label>
+  <input type="search" id="pq" placeholder="Search matched pairs…" aria-label="Search matched pairs">
+  <span class="muted" id="pcount"></span>
+  <a class="btn" href="data.json" download>Download JSON</a>
+</div>
+<div class="tblwrap">
+<table id="ptbl">
+  <thead><tr>
+    <th class="num" data-psort="net">Est. net spread</th>
+    <th class="num" data-psort="gross">Gross spread</th>
+    <th class="num" data-psort="fees">Est. fees</th>
+    <th>Matched market (Polymarket / Kalshi)</th>
+    <th class="num">Polymarket Yes bid/ask</th>
+    <th class="num">Kalshi Yes bid/ask</th>
+    <th>Direction</th>
+    <th class="num" data-psort="pliq" title="Polymarket market liquidity in USD">Poly liquidity</th>
+    <th class="num" data-psort="ktob" title="USD size at Kalshi best price on the leg used">Kalshi top of book</th>
+    <th data-psort="res">Resolution</th>
+    <th class="num" data-psort="persist">Persistence</th>
+  </tr></thead>
+  <tbody id="prows"><tr><td colspan="11" class="empty">Loading…</td></tr></tbody>
+</table>
+</div>
+</section>
 
 <footer>
   <p><strong>Notes:</strong> Polymarket volume is in USD; Kalshi volume is in contracts, so sorting by Volume orders each venue by its own 24h-volume rank and interleaves them. “Prob.” is the price of the outcome named under the market. Spread = best ask − best bid. 24h Move is the change in price over about 24 hours, in percentage points.</p>
@@ -151,6 +199,7 @@ footer p{margin:6px 0}
       case "spread": return r.spread;
       case "probability": return r.probability;
       case "close": return r.closeTime ? Date.parse(r.closeTime) : null;
+      case "persist": return r.consecutiveSnapshots;
       default: return r.rank;
     }
   }
@@ -170,7 +219,7 @@ footer p{margin:6px 0}
       return (ka - kb) * state.dir;
     });
     var tb = $("rows");
-    if (!rows.length){ tb.innerHTML = '<tr><td colspan="9" class="empty">No markets match these filters.</td></tr>'; return; }
+    if (!rows.length){ tb.innerHTML = '<tr><td colspan="10" class="empty">No markets match these filters.</td></tr>'; return; }
     tb.innerHTML = rows.map(function(r){
       var out = r.probabilityOf && r.probabilityOf.toLowerCase() !== "yes" ? r.probabilityOf : (r.outcomeLabel || "");
       var p = r.probability == null ? 0 : Math.max(0, Math.min(1, r.probability));
@@ -185,6 +234,7 @@ footer p{margin:6px 0}
         '<td class="num">' + moveCell(r.priceChange24h) + "</td>" +
         '<td class="num">' + fmtVol(r.volume24h, r.volumeUnit) + "</td>" +
         '<td class="muted">' + fmtDate(r.closeTime) + "</td>" +
+        '<td class="num muted">' + esc(r.persistence || "\u2013") + "</td>" +
       "</tr>";
     }).join("");
     Array.prototype.forEach.call(document.querySelectorAll("th[data-sort]"), function(th){
@@ -218,6 +268,87 @@ footer p{margin:6px 0}
       render();
     });
   });
+
+  // ---------- cross-venue pairs ----------
+  var ps = { res: "all", pos: false, q: "", sort: "net", dir: -1, pairs: [] };
+  var RES_LABEL = { same_criteria_likely: "Same criteria likely", similar_check_rules: "Similar, check rules", different_dates: "Different dates" };
+  var RES_TIP = {
+    same_criteria_likely: "Heuristic: resolution dates within 24h, high title similarity and overlapping rules keywords. Still verify both venues' rules before trading.",
+    similar_check_rules: "Heuristic: same topic, but dates or rules wording differ. Check both venues' resolution rules before trading.",
+    different_dates: "Heuristic: the closest resolution/expiration dates are more than 24h apart, or one venue's closing date is a far-future deadline. Rules may differ; verify before trading."
+  };
+  function c(v, d){ return v == null ? '<span class="muted">\u2013</span>' : (v > 0 ? "+" : "") + v.toFixed(d == null ? 1 : d) + "\u00a2"; }
+  function usd(v){ if (v == null) return '<span class="muted">\u2013</span>'; return "$" + (v >= 1e6 ? (v/1e6).toFixed(2) + "M" : v >= 1e3 ? (v/1e3).toFixed(1) + "K" : v.toFixed(0)); }
+  function ba(b, a){ function f(x){ return x == null ? "\u2013" : (x*100).toFixed(1) + "\u00a2"; } return f(b) + " / " + f(a); }
+  var DIRS = { buy_yes_polymarket__buy_no_kalshi: "Buy YES Polymarket + NO Kalshi", buy_yes_kalshi__buy_no_polymarket: "Buy YES Kalshi + NO Polymarket" };
+  function pkey(p){
+    switch(ps.sort){
+      case "gross": return p.grossSpreadCents;
+      case "fees": return p.estimatedFeesCents;
+      case "pliq": return p.polymarketLiquidityUsd;
+      case "ktob": return p.kalshiTopOfBookUsd;
+      case "persist": return p.consecutiveSnapshots;
+      case "res": return p.resolutionMatch;
+      default: return p.netSpreadCents;
+    }
+  }
+  function renderPairs(){
+    var q = ps.q.toLowerCase();
+    var rows = ps.pairs.filter(function(p){
+      if (ps.res !== "all" && p.resolutionMatch !== ps.res) return false;
+      if (ps.pos && !((p.netSpreadCents || 0) > 0)) return false;
+      if (q && ((p.polymarket.question || "") + " " + (p.kalshi.question || "") + " " + (p.polymarket.outcomeLabel || "")).toLowerCase().indexOf(q) < 0) return false;
+      return true;
+    });
+    rows.sort(function(a, b){
+      var ka = pkey(a), kb = pkey(b);
+      if (ka == null && kb == null) return 0;
+      if (ka == null) return 1;
+      if (kb == null) return -1;
+      if (typeof ka === "string") return ka.localeCompare(kb) * ps.dir;
+      return (ka - kb) * ps.dir;
+    });
+    $("pcount").textContent = rows.length + " of " + ps.pairs.length + " shown pairs";
+    var tb = $("prows");
+    if (!rows.length){ tb.innerHTML = '<tr><td colspan="11" class="empty">No matched pairs for these filters.</td></tr>'; return; }
+    tb.innerHTML = rows.map(function(p){
+      var pm = p.polymarket, ka = p.kalshi;
+      var net = p.netSpreadCents;
+      var tip = (RES_TIP[p.resolutionMatch] || "") + (p.resolutionDateDiffHours != null ? " Closest resolution-date difference: " + p.resolutionDateDiffHours + "h." : "") + (p.rulesKeywordOverlap != null ? " Rules keyword overlap: " + p.rulesKeywordOverlap + "." : "");
+      return "<tr>" +
+        '<td class="num ' + (net == null ? "" : net > 0 ? "pos" : "neg") + '">' + c(net, 2) + "</td>" +
+        '<td class="num">' + c(p.grossSpreadCents, 1) + (p.grossSpreadPct != null && p.grossSpreadCents > 0 ? '<div class="out muted">' + p.grossSpreadPct.toFixed(1) + "% of cost</div>" : "") + "</td>" +
+        '<td class="num muted">' + (p.estimatedFeesCents == null ? "\u2013" : p.estimatedFeesCents.toFixed(2) + "\u00a2") + "</td>" +
+        '<td class="pair"><span class="pill polymarket">Polymarket</span> <a href="' + esc(pm.url) + '" target="_blank" rel="noopener nofollow">' + esc(pm.question) + "</a>" +
+          '<div style="margin-top:4px"><span class="pill kalshi">Kalshi</span> <a href="' + esc(ka.url) + '" target="_blank" rel="noopener nofollow">' + esc(ka.question) + "</a></div>" +
+          '<div class="out">Match score ' + (p.matchScore == null ? "\u2013" : p.matchScore.toFixed(2)) + "</div></td>" +
+        '<td class="num">' + ba(pm.yesBid, pm.yesAsk) + "</td>" +
+        '<td class="num">' + ba(ka.yesBid, ka.yesAsk) + "</td>" +
+        '<td class="muted" style="font-size:12px">' + esc(DIRS[p.direction] || "\u2013") + "</td>" +
+        '<td class="num">' + usd(p.polymarketLiquidityUsd) + "</td>" +
+        '<td class="num">' + usd(p.kalshiTopOfBookUsd) + "</td>" +
+        '<td><span class="badge ' + esc(p.resolutionMatch) + '" title="' + esc(tip) + '">' + esc(RES_LABEL[p.resolutionMatch] || p.resolutionMatch || "\u2013") + "</span></td>" +
+        '<td class="num" title="' + esc(p.firstSeenAt ? "First seen in current streak: " + p.firstSeenAt : "") + '">' + esc(p.persistence || "\u2013") + "</td>" +
+      "</tr>";
+    }).join("");
+  }
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-res]"), function(b){
+    b.addEventListener("click", function(){
+      ps.res = b.getAttribute("data-res");
+      Array.prototype.forEach.call(document.querySelectorAll("button[data-res]"), function(x){ x.classList.toggle("on", x === b); });
+      renderPairs();
+    });
+  });
+  $("posonly").addEventListener("change", function(e){ ps.pos = e.target.checked; renderPairs(); });
+  $("pq").addEventListener("input", function(e){ ps.q = e.target.value; renderPairs(); });
+  Array.prototype.forEach.call(document.querySelectorAll("th[data-psort]"), function(th){
+    th.style.cursor = "pointer";
+    th.addEventListener("click", function(){
+      var k = th.getAttribute("data-psort");
+      if (ps.sort === k) ps.dir = -ps.dir; else { ps.sort = k; ps.dir = k === "res" ? 1 : -1; }
+      renderPairs();
+    });
+  });
   fetch("data.json", { cache: "no-cache" }).then(function(r){ if(!r.ok) throw new Error("HTTP " + r.status); return r.json(); }).then(function(d){
     state.rows = d.markets || [];
     // Volume units differ (Polymarket USD vs Kalshi contracts): rank each row by 24h volume within its own venue.
@@ -232,9 +363,14 @@ footer p{margin:6px 0}
     $("s-venues").textContent = (c.polymarket || 0) + " / " + (c.kalshi || 0);
     var sc = d.scanned || {};
     $("s-scanned").textContent = ((sc.polymarket || 0) + (sc.kalshi || 0)).toLocaleString();
+    var cv = d.crossVenue || {};
+    $("s-pairs").textContent = cv.matchedPairs == null ? "\u2013" : cv.matchedPairs;
+    $("s-posnet").textContent = cv.positiveNetSpreadPairs == null ? "\u2013" : cv.positiveNetSpreadPairs;
+    ps.pairs = d.crossVenuePairs || [];
+    renderPairs();
     render();
   }).catch(function(err){
-    $("rows").innerHTML = '<tr><td colspan="9" class="empty">Could not load data.json (' + esc(err.message) + '). Try <a href="data.csv">data.csv</a>.</td></tr>';
+    $("rows").innerHTML = '<tr><td colspan="10" class="empty">Could not load data.json (' + esc(err.message) + '). Try <a href="data.csv">data.csv</a>.</td></tr>';
   });
 })();
 </script>

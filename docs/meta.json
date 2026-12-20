@@ -1,8 +1,10 @@
 {
- "updatedAt": "2026-12-20T00:17:24Z",
+ "updatedAt": "2026-12-20T01:21:16Z",
  "count": 50,
  "countsByVenue": {
   "polymarket": 25,
   "kalshi": 25
- }
+ },
+ "matchedPairs": 123,
+ "historySnapshots": 1
 }
