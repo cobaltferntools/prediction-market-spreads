@@ -86,6 +86,10 @@ td.ordcell{padding:6px}
 .worked{margin:10px 0 6px;padding:12px 14px;border:1px dashed #3a4a5e;border-radius:10px;background:var(--panel2);font-size:14px}
 .worked h3{margin-top:0}
 .worked code{white-space:nowrap}
+.badge.thin{background:rgba(248,81,73,.16);color:#ffb3ad;border:1px solid rgba(248,81,73,.45);margin-left:4px;cursor:help}
+.tnote{display:block;margin-top:4px;font-size:12px;color:#ffc766}
+.nextref{color:#cfd8e3;font-weight:600;white-space:nowrap}
+.listnote{font-size:12px;color:var(--muted);margin:-4px 0 10px}
 .copymsg{font-size:13px;color:var(--accent)}
 @media (max-width:640px){header h1{font-size:21px}}
 </style>
@@ -146,6 +150,7 @@ td.ordcell{padding:6px}
   <span class="copymsg" id="copymsg" role="status" aria-live="polite"></span>
 </div>
 
+<p class="listnote" id="listnote">Top volume and 24h movers exclude resolved, closed or settled markets (closed/resolved flag, price at 0.00 or 1.00, or end date already passed), so settlement moves don't dominate. See Methodology.</p>
 <div class="tblwrap">
 <table id="tbl">
   <thead><tr>
@@ -212,19 +217,30 @@ td.ordcell{padding:6px}
 <ul>
   <li><strong>Sources:</strong> public, logged-out Polymarket Gamma API and Kalshi public market data API. No accounts, no API keys. Refreshed every 6 hours by GitHub Actions.</li>
   <li><strong>Top 50:</strong> per venue, the 15 highest 24h-volume markets and the 10 biggest absolute 24h movers (volume floor applied), topped up by volume. Polymarket volume is USD; Kalshi volume is contracts.</li>
+  <li><strong>Resolved / closed markets excluded (v1.4):</strong> the Top volume and 24h movers lists leave out markets that are resolved, closed or effectively settled, so settlement drops (a finished game or event jumping to 0% or 100%) don't dominate. A market is excluded from these lists if its venue marks it closed or resolved, if Polymarket reports it is no longer accepting orders, if its price is at 0.00 or 1.00 (probability &le; 0.005 or &ge; 0.995), or if its end / close time has already passed. <code>data.json</code> records how many scanned markets were excluded in <code>selectionExcluded</code>. Cross-venue matching is unchanged.</li>
   <li><strong>Cross-venue matching:</strong> Polymarket Yes/No markets are matched one-to-one to Kalshi markets by IDF-weighted token similarity of normalized titles (Jaccard ≥ 0.80). Years, strikes and deadline dates must be identical, above/below direction must agree, and any other unmatched word must be a filler word.</li>
+  <li><strong>Inclusive vs strict thresholds (v1.4):</strong> "at least 40", "40 or more", "&ge; 40", "40 or above" and "40+" include the threshold value, while "Above 40", "more than 40", "over 40" and "&gt; 40" do not (same for "at most" / "&le;" / "or below" vs "below" / "under" / "&lt;"). When one venue uses inclusive wording and the other strict wording, a value exactly at the threshold can resolve differently, so the pair's resolution flag is downgraded from "same criteria likely" to "similar, check rules", its match confidence is capped at medium, and a note such as <em>Inclusive vs strict threshold: Polymarket "at least 40" vs Kalshi "Above 40"</em> is shown under the pair (<code>thresholdMismatch</code>, <code>thresholdNote</code> in data.json and spreads.csv).</li>
+  <li><strong>Thin book flag (v1.4):</strong> a pair gets a <span class="badge thin">Thin book</span> badge when it has an extreme spread (absolute best gross spread &ge; 5&cent;, or no computable spread because one leg has no quote) <em>and</em> at least one venue looks thin: Polymarket liquidity &lt; $1,000, Kalshi top-of-book size on the leg used &lt; $25, or Kalshi open interest &lt; 100 contracts. Hover the badge to see which condition applied. The flag is <code>thinBook</code> (same value as <code>lowLiquidityFlag</code>) in data.json and spreads.csv, with <code>thinBookReason</code> in data.json. Large gaps on thin books are usually not executable.</li>
   <li><strong>Orderings:</strong> A = buy YES on Polymarket at its YES ask + buy NO on Kalshi (NO ask ≈ 1 − Kalshi YES bid). B = buy YES on Kalshi at its YES ask + buy NO on Polymarket (NO ask ≈ 1 − Polymarket YES bid). Combined cost = sum of both legs. Gross spread = 100¢ − cost. Estimated net spread = gross − estimated taker fees on both legs (Kalshi 0.07 × P × (1−P); Polymarket per-market fee rate from public metadata).</li>
   <li><strong>Resolution flag:</strong> a heuristic only (same criteria likely / similar, check rules / different dates). Always read both venues' rules.</li>
   <li><strong>Stable IDs:</strong> markets use <code>polymarket:&lt;id&gt;</code> / <code>kalshi:&lt;ticker&gt;</code>; pairs use <code>pair:&lt;polymarketId&gt;:&lt;kalshiTicker&gt;</code>. IDs stay the same across snapshots.</li>
-  <li><strong>Freshness:</strong> the page shows the last successful refresh and its age, and displays an amber warning if the data is older than 8 hours or the last run reported errors.</li>
+  <li><strong>Freshness:</strong> the page shows the last successful refresh and its age, and displays an amber warning if the data is older than 12 hours (two missed 6-hour refreshes) or the last run reported errors. The expected next refresh (the next scheduled GitHub Actions run at 00:00, 06:00, 12:00 or 18:00 UTC, which can start a little late) is shown beside "Last successful refresh".</li>
   <li><strong>Per-venue pull times:</strong> <code>venueFetchedAt.polymarket</code> and <code>venueFetchedAt.kalshi</code> record the exact UTC time each venue's API pull finished. Every market carries <code>fetchedAtUtc</code> and every matched pair carries <code>polymarketFetchedAtUtc</code> / <code>kalshiFetchedAtUtc</code> (also columns in spreads.csv and data.csv). The venues are pulled one after the other, so prices can be a minute or so apart.</li>
   <li><strong>Match confidence:</strong> <code>matchConfidence</code> is <code>high</code> when match score ≥ 0.90 and the resolution flag is “same criteria likely”; <code>medium</code> when match score ≥ 0.80 or the flag is “similar, check rules”; <code>check</code> otherwise. It is a heuristic, not a guarantee that both markets resolve the same way.</li>
   <li><strong>Shareable filters:</strong> the venue, list, search, sort, pair resolution filter, “positive net only” and pair search are kept in the page URL. Use <em>Copy filtered link</em> to share exactly the view you see.</li>
-  <li><strong>Failure policy:</strong> <code>venueStatus</code> records <code>ok</code> or <code>error</code> for each venue. If either venue fails mid-refresh (an exception after retries, or 0 markets returned), or cross-venue matching fails, the update exits with an error <em>before</em> writing anything, so <code>data.json</code>, <code>data.csv</code>, <code>spreads.csv</code>, <code>meta.json</code> and <code>history.json</code> keep the previous complete snapshot. Nothing is replaced with empty or zeroed data; the previous snapshot stays live and the stale-data banner appears once it is more than 8 hours old.</li>
+  <li><strong>Failure policy:</strong> <code>venueStatus</code> records <code>ok</code> or <code>error</code> for each venue. If either venue fails mid-refresh (an exception after retries, or 0 markets returned), or cross-venue matching fails, the update exits with an error <em>before</em> writing anything, so <code>data.json</code>, <code>data.csv</code>, <code>spreads.csv</code>, <code>meta.json</code> and <code>history.json</code> keep the previous complete snapshot. Nothing is replaced with empty or zeroed data; the previous snapshot stays live and the stale-data banner appears once it is more than 12 hours old.</li>
   <li><strong>Snapshots are non-executable:</strong> quotes and depth move between 6-hour runs; nothing here is a live, tradeable quote.</li>
   <li><strong>Downloads:</strong> <a href="data.csv">data.csv</a> (top-50 markets), <a href="spreads.csv">spreads.csv</a> (matched pairs, both orderings), <a href="data.json">data.json</a>, <a href="history.json">history.json</a>. CSV files carry <code>snapshot_utc</code> and <code>id</code> on every row.</li>
 </ul>
 <h3>Changelog</h3>
+<div class="cl"><b>2026-12-21 · v1.4</b>
+  <ul>
+    <li>Resolved, closed and settled markets (closed/resolved flag, price at 0.00 or 1.00, end date passed) are excluded from the Top volume and 24h movers lists.</li>
+    <li>Inclusive vs strict threshold guard in cross-venue matching (e.g. "at least 40" vs "Above 40"): flag downgraded to "similar, check rules", confidence capped at medium, note shown on the pair.</li>
+    <li>"Thin book" badge on pairs with an extreme spread and low liquidity / open interest on either venue; <code>thinBook</code> and <code>lowLiquidityFlag</code> in data.json and spreads.csv.</li>
+    <li>Stale-data banner now triggers after 12 hours instead of 8; expected next refresh time shown beside "Last successful refresh".</li>
+  </ul>
+</div>
 <div class="cl"><b>2026-12-20 · v1.3</b>
   <ul>
     <li>Per-venue pull timestamps (<code>venueFetchedAt</code>) shown in the header and next to Polymarket / Kalshi prices; stored on every market, pair and CSV row.</li>
@@ -507,19 +523,20 @@ td.ordcell{padding:6px}
     tb.innerHTML = rows.map(function(p){
       var pm = p.polymarket, ka = p.kalshi;
       var net = p.netSpreadCents;
-      var tip = (RES_TIP[p.resolutionMatch] || "") + (p.resolutionDateDiffHours != null ? " Closest resolution-date difference: " + p.resolutionDateDiffHours + "h." : "") + (p.rulesKeywordOverlap != null ? " Rules keyword overlap: " + p.rulesKeywordOverlap + "." : "");
+      var tip = (RES_TIP[p.resolutionMatch] || "") + (p.thresholdNote ? " " + p.thresholdNote : "") + (p.resolutionDateDiffHours != null ? " Closest resolution-date difference: " + p.resolutionDateDiffHours + "h." : "") + (p.rulesKeywordOverlap != null ? " Rules keyword overlap: " + p.rulesKeywordOverlap + "." : "");
       return "<tr>" +
         '<td class="num ' + (net == null ? "" : net > 0 ? "pos" : "neg") + '">' + c(net, 2) + "</td>" +
         '<td class="ordcell">' + ordCell(p, "polyYes_kalshiNo") + "</td>" +
         '<td class="ordcell">' + ordCell(p, "kalshiYes_polyNo") + "</td>" +
         '<td class="pair"><span class="pill polymarket">Polymarket</span> <a href="' + esc(pm.url) + '" target="_blank" rel="noopener nofollow">' + esc(pm.question) + "</a>" +
           '<div style="margin-top:4px"><span class="pill kalshi">Kalshi</span> <a href="' + esc(ka.url) + '" target="_blank" rel="noopener nofollow">' + esc(ka.question) + "</a></div>" +
-          '<div class="out">Match score ' + (p.matchScore == null ? "\u2013" : p.matchScore.toFixed(2)) + (function(){ var cf = confOf(p); return ' <span class="conf ' + esc(cf) + '" title="' + esc(CONF_TIP[cf] || "") + '">' + esc(CONF_LABEL[cf] || cf) + "</span>"; })() + "</div></td>" +
+          '<div class="out">Match score ' + (p.matchScore == null ? "\u2013" : p.matchScore.toFixed(2)) + (function(){ var cf = confOf(p); return ' <span class="conf ' + esc(cf) + '" title="' + esc(CONF_TIP[cf] || "") + '">' + esc(CONF_LABEL[cf] || cf) + "</span>"; })() + "</div>" +
+          (p.thresholdNote ? '<div class="tnote" title="Inclusive vs strict threshold wording">&#9888; ' + esc(p.thresholdNote) + "</div>" : "") + "</td>" +
         '<td class="num">' + ba(pm.yesBid, pm.yesAsk) + pulledHtml("polymarket") + "</td>" +
         '<td class="num">' + ba(ka.yesBid, ka.yesAsk) + pulledHtml("kalshi") + "</td>" +
         '<td class="num">' + usd(p.polymarketLiquidityUsd) + "</td>" +
         '<td class="num">' + usd(p.kalshiTopOfBookUsd) + "</td>" +
-        '<td><span class="badge ' + esc(p.resolutionMatch) + '" title="' + esc(tip) + '">' + esc(RES_LABEL[p.resolutionMatch] || p.resolutionMatch || "\u2013") + "</span></td>" +
+        '<td><span class="badge ' + esc(p.resolutionMatch) + '" title="' + esc(tip) + '">' + esc(RES_LABEL[p.resolutionMatch] || p.resolutionMatch || "\u2013") + "</span>" + (p.thinBook ? ' <span class="badge thin" title="' + esc(p.thinBookReason || "Extreme spread with low liquidity on at least one venue.") + '">Thin book</span>' : "") + "</td>" +
         '<td class="num" title="' + esc(p.firstSeenAt ? "First seen in current streak: " + p.firstSeenAt : "") + '">' + esc(p.persistence || "\u2013") + "</td>" +
       "</tr>";
     }).join("");
@@ -549,6 +566,14 @@ td.ordcell{padding:6px}
     if (h < 48) return h + "h " + r + "m ago";
     return Math.floor(h / 24) + " days ago";
   }
+  // v1.4: next scheduled refresh slot (cron 0 */6 * * *), strictly after the later of now and the last refresh.
+  function nextRefresh(lastMs){
+    var base = Math.max(Date.now(), lastMs || 0);
+    var slot = 6 * 3600 * 1000;
+    var nx = new Date((Math.floor(base / slot) + 1) * slot);
+    var sameDay = lastMs && nx.toISOString().slice(0,10) === new Date(lastMs).toISOString().slice(0,10);
+    return nx.toISOString().slice(11,16) + " UTC" + (sameDay ? "" : " (" + nx.toISOString().slice(0,10) + ")");
+  }
   function freshness(d, loadErr){
     var banner = $("stalebanner"), reasons = [];
     var u = d && d.updatedAt ? new Date(d.updatedAt) : null;
@@ -559,8 +584,10 @@ td.ordcell{padding:6px}
       var age = Date.now() - u.getTime();
       var txt = u.toISOString().slice(0,16).replace("T"," ") + " UTC (" + relAge(age) + ")";
       $("freshness").textContent = "Last successful refresh: " + txt;
+      var nx = nextRefresh(u.getTime());
+      $("freshness").innerHTML = "Last successful refresh: " + esc(txt) + ' · <span class="nextref" id="nextrefresh" title="Scheduled GitHub Actions refresh every 6 hours (00:00, 06:00, 12:00, 18:00 UTC); runs can start a little late">Next refresh ~' + esc(nx) + "</span>";
       $("s-age").textContent = relAge(age);
-      if (age > 8 * 3600 * 1000) reasons.push("The data is " + relAge(age).replace(" ago","") + " old (expected refresh every 6 hours).");
+      if (age > 12 * 3600 * 1000) reasons.push("The data is " + relAge(age).replace(" ago","") + " old (expected refresh every 6 hours).");
       var errs = d.errors;
       var errKeys = errs ? (Array.isArray(errs) ? errs : (typeof errs === "object" ? Object.keys(errs).map(function(k){ return k + ": " + errs[k]; }) : [String(errs)])) : [];
       if (errKeys.length) reasons.push("The last run reported errors (" + errKeys.join("; ") + "), so part of the data may be missing or out of date.");
