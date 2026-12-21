@@ -43,6 +43,13 @@ A free, live tracker of the highest-volume and biggest 24-hour-moving open marke
 - **Shareable filter URLs:** venue, list, search, sort and direction, pair resolution filter, "positive net spread only", pair search and pair sort are synced to the URL query string (`history.replaceState`) and restored on load, e.g. `?venue=kalshi&q=fed&res=same_criteria_likely&pos=1`. A **Copy filtered link** button copies the current URL.
 - **Worked example:** the Methodology section shows the exact spread and fee math on a sample pair.
 
+## v1.4 additions (2026-12-21)
+
+- **Resolved / closed markets excluded:** the Top volume and 24h movers selection leaves out markets that are closed or resolved, no longer accepting orders, priced at 0.00 or 1.00 (probability <= 0.005 or >= 0.995), or whose end / close time has passed, so settlement moves don't dominate. `selectionExcluded` in `data.json` counts them by reason.
+- **Inclusive vs strict threshold guard:** if one venue says "at least", "or more", ">=", "or above" or "N+" and the other says "above", "more than", "over" or ">" (or "at most" / "<=" / "or below" vs "below" / "under" / "<"), the pair is downgraded from `same_criteria_likely` to `similar_check_rules` and `matchConfidence` is capped at medium. `thresholdMismatch` and `thresholdNote` are in `data.json` and `spreads.csv`.
+- **Thin book flag:** `thinBook` (same value as `lowLiquidityFlag`) is true when a pair has an extreme spread (absolute best gross spread >= 5 cents, or no computable spread) and at least one venue looks thin: Polymarket liquidity < $1,000, Kalshi top-of-book < $25, or Kalshi open interest < 100 contracts. Shown as a "Thin book" badge; also in `spreads.csv`.
+- **Freshness:** the amber stale-data banner now appears when the data is more than 12 hours old (two missed 6-hour refreshes) instead of 8, and the expected next refresh time is shown beside "Last successful refresh".
+
 ## Data sources
 
 Only public, logged-out endpoints are used. No API keys, no accounts.
