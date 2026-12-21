@@ -36,7 +36,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOCS = os.path.join(ROOT, "docs")
@@ -553,6 +553,7 @@ def build_pairs(rows_by_venue):
             inv.setdefault(t, []).append(i)
 
     cands = []
+    rejected_raw = []
     for pi, (pr, ptk) in enumerate(P):
         pool = set()
         for t in sorted(ptk, key=lambda t: df.get(t, 0))[:4]:
@@ -571,28 +572,89 @@ def build_pairs(rows_by_venue):
             wk = sum(idf(t) for t in ktk)
             jac = wi / (wp + wk - wi)
             if jac < MATCH_MIN_JACCARD:
+                if jac >= 0.55:
+                    rejected_raw.append((jac, pi, ki, "below_threshold", "IDF Jaccard {:.2f} < {:.2f}".format(jac, MATCH_MIN_JACCARD)))
                 continue
             knums = {t for t in ktk if is_num_token(t)}
             # Numeric tokens (years, strikes, thresholds, deadline dates) must be identical.
             if pnums != knums:
+                rejected_raw.append((jac, pi, ki, "different_numbers", "Poly {} vs Kalshi {}".format(sorted(pnums) or ["none"], sorted(knums) or ["none"])))
                 continue
             # Direction (above/below, up/down) must agree, otherwise opposite brackets get paired.
-            if pdir != (ktk & DIR_TOKENS):
+            kdir = ktk & DIR_TOKENS
+            if pdir != kdir:
+                rejected_raw.append((jac, pi, ki, "direction_mismatch", "Poly {} vs Kalshi {}".format(sorted(pdir) or ["none"], sorted(kdir) or ["none"])))
                 continue
             # Every unmatched token on either side must be a known filler word; an extra place,
             # qualifier or date word (e.g. a regional sub-market) means a different question.
-            if any(t not in FILLER for t in ptk ^ ktk):
+            non_filler = sorted(t for t in (ptk ^ ktk) if t not in FILLER)
+            if non_filler:
+                rejected_raw.append((jac, pi, ki, "unmatched_non_filler", "Extra tokens: " + ", ".join(non_filler[:5])))
                 continue
             cands.append((jac, pi, ki))
     cands.sort(key=lambda c: -c[0])
-    used_p, used_k, pairs = set(), set(), []
+    used_p, used_k, pairs, accepted_keys = set(), set(), [], set()
     for jac, pi, ki in cands:
         if pi in used_p or ki in used_k:
             continue
         used_p.add(pi)
         used_k.add(ki)
+        accepted_keys.add((P[pi][0]["marketId"], K[ki][0]["marketId"]))
         pairs.append(make_pair(P[pi][0], K[ki][0], jac, P[pi][1], K[ki][1]))
-    return pairs, {"polymarketYesNoMarkets": len(P), "kalshiMarkets": len(K), "matchedPairs": len(pairs)}
+
+    # Build a diverse sample of up to 25 near-miss rejected candidates for audit transparency (v2.0).
+    rejected_raw.sort(key=lambda r: -r[0])
+    rej_seen = set()
+    by_reason = {}
+    for jac, pi, ki, reason, detail in rejected_raw:
+        pr, kr = P[pi][0], K[ki][0]
+        rk = (pr["marketId"], kr["marketId"])
+        if rk in accepted_keys or rk in rej_seen:
+            continue
+        rej_seen.add(rk)
+        item = {
+            "polymarketId": pr["marketId"],
+            "polymarketTitle": pr["question"],
+            "polymarketUrl": pr.get("url"),
+            "kalshiTicker": kr["marketId"],
+            "kalshiTitle": kr["question"],
+            "kalshiUrl": kr.get("url"),
+            "similarity": rnd(jac, 3),
+            "rejectReason": reason,
+            "detail": detail,
+        }
+        by_reason.setdefault(reason, []).append(item)
+
+    rejected_sample = []
+    reason_order = ["different_numbers", "direction_mismatch", "unmatched_non_filler", "below_threshold"]
+    # Round-robin up to 7 per reason first for balanced auditability, then fill to 25 by similarity.
+    used_rej = set()
+    for reason in reason_order:
+        for item in by_reason.get(reason, [])[:7]:
+            k = (item["polymarketId"], item["kalshiTicker"])
+            if k not in used_rej and len(rejected_sample) < 25:
+                used_rej.add(k)
+                rejected_sample.append(item)
+    if len(rejected_sample) < 25:
+        leftovers = []
+        for lst in by_reason.values():
+            for item in lst:
+                k = (item["polymarketId"], item["kalshiTicker"])
+                if k not in used_rej:
+                    leftovers.append(item)
+        leftovers.sort(key=lambda x: -(x["similarity"] or 0))
+        for item in leftovers:
+            if len(rejected_sample) >= 25:
+                break
+            rejected_sample.append(item)
+    rejected_sample.sort(key=lambda x: -(x["similarity"] or 0))
+    return pairs, {
+        "polymarketYesNoMarkets": len(P),
+        "kalshiMarkets": len(K),
+        "matchedPairs": len(pairs),
+        "rejectedCandidatesTotal": len(rej_seen),
+        "rejectedSampleCount": len(rejected_sample),
+    }, rejected_sample
 
 
 def fee_per_contract(rate, price, exponent=1):
@@ -960,14 +1022,19 @@ def main():
         log("Venue failure (venueStatus={}); exit 1 without overwriting existing docs/ data.".format(venue_status))
         return 1
 
-    chosen, settled_excluded = select(rows_by_venue, datetime.now(timezone.utc))
+    now_dt = datetime.now(timezone.utc)
+    chosen, settled_excluded = select(rows_by_venue, now_dt)
     counts = {v: sum(1 for r in chosen if r["venue"] == v) for v in ("polymarket", "kalshi")}
-    updated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    updated = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    next_expected = (now_dt + timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    p_ts = parse_ts(venue_fetched.get("polymarket"))
+    k_ts = parse_ts(venue_fetched.get("kalshi"))
+    venue_pull_gap_s = int(round(abs((k_ts - p_ts).total_seconds()))) if (p_ts and k_ts) else None
 
-    pairs, match_stats = [], {}
+    pairs, match_stats, rejected_sample = [], {}, []
     if "polymarket" in rows_by_venue and "kalshi" in rows_by_venue:
         try:
-            pairs, match_stats = build_pairs(rows_by_venue)
+            pairs, match_stats, rejected_sample = build_pairs(rows_by_venue)
         except Exception as err:
             errors["matching"] = str(err)
             log("  Cross-venue matching failed: {}".format(err))
@@ -978,8 +1045,19 @@ def main():
         return 1
     history_len = update_history(updated, pairs, chosen)
 
-    pairs.sort(key=lambda p: (p["netSpreadCents"] if p["netSpreadCents"] is not None else -999,
-                              p["grossSpreadCents"] if p["grossSpreadCents"] is not None else -999), reverse=True)
+    # v2.0: compute matchConfidence before sorting so high-confidence pairs ALWAYS rank above medium.
+    CONF_RANK = {"high": 0, "medium": 1, "check": 2}
+    for pr_ in pairs:
+        pr_.setdefault("id", "pair:{}:{}".format(pr_["polymarket"]["marketId"], pr_["kalshi"]["marketId"]))
+        pr_["matchConfidence"] = match_confidence(pr_.get("matchScore"), pr_.get("resolutionMatch"))
+        pr_["polymarketFetchedAtUtc"] = venue_fetched["polymarket"]
+        pr_["kalshiFetchedAtUtc"] = venue_fetched["kalshi"]
+
+    pairs.sort(key=lambda p: (
+        CONF_RANK.get(p.get("matchConfidence"), 2),
+        -(p["netSpreadCents"] if p["netSpreadCents"] is not None else -999),
+        -(p["grossSpreadCents"] if p["grossSpreadCents"] is not None else -999),
+    ))
     flag_counts = {}
     for p in pairs:
         flag_counts[p["resolutionMatch"]] = flag_counts.get(p["resolutionMatch"], 0) + 1
@@ -991,16 +1069,16 @@ def main():
         r["fetchedAtUtc"] = venue_fetched.get(r["venue"])
     conf_counts = {}
     for pr_ in pairs_out:
-        pr_.setdefault("id", "pair:{}:{}".format(pr_["polymarket"]["marketId"], pr_["kalshi"]["marketId"]))
-        pr_["matchConfidence"] = match_confidence(pr_.get("matchScore"), pr_.get("resolutionMatch"))
         conf_counts[pr_["matchConfidence"]] = conf_counts.get(pr_["matchConfidence"], 0) + 1
-        pr_["polymarketFetchedAtUtc"] = venue_fetched["polymarket"]
-        pr_["kalshiFetchedAtUtc"] = venue_fetched["kalshi"]
 
     payload = {
         "updatedAt": updated,
         "snapshotUtc": updated,
-        "schemaVersion": "1.4",
+        "lastSuccessUtc": updated,
+        "nextExpectedRunUtc": next_expected,
+        "refreshEveryHours": 6,
+        "venuePullGapSeconds": venue_pull_gap_s,
+        "schemaVersion": "2.0",
         "venueFetchedAt": venue_fetched,
         "venueStatus": venue_status,
         "executable": False,
@@ -1048,6 +1126,7 @@ def main():
             "matchConfidenceCounts": conf_counts,
         },
         "crossVenuePairs": pairs_out,
+        "rejectedCandidatesSample": rejected_sample,
         "selectionExcluded": {"settledOrClosed": sum(settled_excluded.values()), "byReason": settled_excluded},
         "thinBookPairs": sum(1 for x in pairs_out if x.get("thinBook")),
         "thresholdMismatchPairs": sum(1 for x in pairs_out if x.get("thresholdMismatch")),
@@ -1093,9 +1172,37 @@ def main():
             "thresholdNote": pr_.get("thresholdNote"),
         })
     write_atomic(os.path.join(DOCS, "spreads.csv"), buf.getvalue())
-    write_atomic(os.path.join(DOCS, "meta.json"), json.dumps({"updatedAt": updated, "count": len(chosen), "countsByVenue": counts,
-                 "matchedPairs": len(pairs), "historySnapshots": history_len, "venueFetchedAt": venue_fetched,
-                 "venueStatus": venue_status, "matchConfidenceCounts": conf_counts}, indent=1) + "\n")
+    status_obj = {
+        "schemaVersion": "2.0",
+        "status": "ok",
+        "lastSuccessUtc": updated,
+        "nextExpectedRunUtc": next_expected,
+        "refreshEveryHours": 6,
+        "venuePullGapSeconds": venue_pull_gap_s,
+        "venueFetchedAt": venue_fetched,
+        "venueStatus": venue_status,
+        "matchedPairs": len(pairs),
+        "matchConfidenceCounts": conf_counts,
+        "rejectedSampleCount": len(rejected_sample),
+        "historySnapshots": history_len,
+    }
+    write_atomic(os.path.join(DOCS, "status.json"), json.dumps(status_obj, indent=1) + "\n")
+    write_atomic(os.path.join(DOCS, "meta.json"), json.dumps({
+        "schemaVersion": "2.0",
+        "updatedAt": updated,
+        "lastSuccessUtc": updated,
+        "nextExpectedRunUtc": next_expected,
+        "refreshEveryHours": 6,
+        "venuePullGapSeconds": venue_pull_gap_s,
+        "count": len(chosen),
+        "countsByVenue": counts,
+        "matchedPairs": len(pairs),
+        "rejectedSampleCount": len(rejected_sample),
+        "historySnapshots": history_len,
+        "venueFetchedAt": venue_fetched,
+        "venueStatus": venue_status,
+        "matchConfidenceCounts": conf_counts,
+    }, indent=1) + "\n")
 
     log("Wrote {} rows (Polymarket {}, Kalshi {}), {} cross-venue pairs ({} positive net), history {} snapshots, in {:.1f}s{}".format(
         len(chosen), counts["polymarket"], counts["kalshi"], len(pairs), positive_net, history_len, time.time() - t0,
