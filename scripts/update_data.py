@@ -12,6 +12,11 @@ v1.3: per-venue pull timestamps (venueFetchedAt), venueStatus, a matchConfidence
 and atomic failure handling: if either venue fails (exception or 0 markets returned) the script exits
 non-zero BEFORE writing anything, so the previous docs/ snapshot stays exactly as it was.
 
+v1.4: resolved / closed / settled markets (closed or resolved flag, price at 0.00 / 1.00, or past end
+date) are excluded from the Top volume and 24h movers selection; an inclusive-vs-strict threshold
+guard (e.g. "at least 40" vs "Above 40") downgrades the resolution flag to similar_check_rules and
+caps matchConfidence at medium; every pair carries thinBook / lowLiquidityFlag.
+
 Data sources (public, logged-out, no API key):
   * Polymarket Gamma API: /events/keyset, active events, highest 24h volume first.
   * Kalshi public trade API: /markets?limit=1000&status=open&mve_filter=exclude, sequential pages with
@@ -60,7 +65,15 @@ SPREADS_CSV_FIELDS = [
     "polymarketFeeRate", "kalshiFeeRate", "resolutionMatch", "resolutionDateDiffHours", "consecutiveSnapshots", "persistence",
     "polymarketUrl", "kalshiUrl", "executable",
     "matchConfidence", "polymarketFetchedAtUtc", "kalshiFetchedAtUtc",
+    "thinBook", "lowLiquidityFlag", "thresholdMismatch", "thresholdNote",
 ]
+
+SETTLED_LOW = 0.005            # v1.4: probability <= 0.005 counts as priced at 0.00
+SETTLED_HIGH = 0.995           # v1.4: probability >= 0.995 counts as priced at 1.00
+THIN_EXTREME_SPREAD_CENTS = 5.0 # v1.4: |best gross spread| >= 5c (or no computable spread) = extreme
+THIN_POLY_LIQUIDITY_USD = 1000.0
+THIN_KALSHI_TOP_OF_BOOK_USD = 25.0
+THIN_KALSHI_OPEN_INTEREST = 100.0
 
 FIELDS = [
     "rank", "venue", "venueName", "marketId", "question", "outcomeLabel", "probabilityOf",
@@ -225,6 +238,10 @@ def norm_poly(m, e, labels):
         "_rules": clean(m.get("description")) or clean(e.get("description")),
         "_feesEnabled": m.get("feesEnabled"),
         "_feeSchedule": m.get("feeSchedule") if isinstance(m.get("feeSchedule"), dict) else None,
+        "_closed": m.get("closed") is True,
+        "_resolved": (m.get("resolved") is True or m.get("automaticallyResolved") is True
+                      or str(m.get("umaResolutionStatus") or "").lower() in ("resolved", "settled")),
+        "_acceptingOrders": m.get("acceptingOrders"),
     }
 
 
@@ -330,6 +347,8 @@ def norm_kalshi(m, series_map, event_counts):
         "_rules": clean(" ".join(x for x in [m.get("rules_primary"), m.get("rules_secondary")] if isinstance(x, str) and x)),
         "_expectedExpiration": iso(m.get("expected_expiration_time")),
         "_occurrence": iso(m.get("occurrence_datetime")),
+        "_closed": str(m.get("status") or "").lower() in ("closed", "settled", "determined", "finalized"),
+        "_resolved": bool(m.get("result")),
         "_yesBidSize": num(m.get("yes_bid_size_fp")),
         "_yesAskSize": num(m.get("yes_ask_size_fp")),
     }
@@ -337,10 +356,40 @@ def norm_kalshi(m, series_map, event_counts):
 
 # ---------------------------------------------------------------- selection
 
-def select(rows_by_venue):
+def settled_reason(r, now):
+    """v1.4: why a market counts as resolved / closed / settled, or None if it is still live."""
+    if r.get("_closed"):
+        return "closed"
+    if r.get("_resolved"):
+        return "resolved"
+    pr = r.get("probability")
+    if pr is not None and (pr <= SETTLED_LOW or pr >= SETTLED_HIGH):
+        return "priced_0_or_1"
+    ct = parse_ts(r.get("closeTime"))
+    if ct is not None and now is not None and ct <= now:
+        return "past_end_date"
+    if r["venue"] == "polymarket" and r.get("_acceptingOrders") is False:
+        return "not_accepting_orders"
+    return None
+
+
+def select(rows_by_venue, now=None):
     """Top 50 = per venue: 15 highest 24h volume + 10 biggest |24h move| (with a volume floor),
-    topped up with the next highest-volume markets, alternating venues."""
+    topped up with the next highest-volume markets, alternating venues.
+    v1.4: resolved / closed / settled markets are left out so settlement moves don't dominate."""
     chosen, seen = [], set()
+    excluded = {}
+    filtered = {}
+    for venue, rows in rows_by_venue.items():
+        keep = []
+        for r in rows:
+            why = settled_reason(r, now)
+            if why:
+                excluded[why] = excluded.get(why, 0) + 1
+            else:
+                keep.append(r)
+        filtered[venue] = keep
+    rows_by_venue = filtered
 
     def add(r, why):
         key = (r["venue"], r["marketId"])
@@ -386,7 +435,7 @@ def select(rows_by_venue):
     for i, r in enumerate(chosen, 1):
         r["rank"] = i
         r["selectedFor"] = "+".join(r["selectedFor"])
-    return chosen
+    return chosen, excluded
 
 
 # ---------------------------------------------------------------- cross-venue matching
@@ -588,6 +637,59 @@ def compute_ordering(yes_ask, no_side_yes_bid, yes_venue, prate, pexp):
     return out
 
 
+# v1.4 inclusive vs strict threshold wording
+_UP_INCL = re.compile(r"\bat least\b|\bor more\b|\bor above\b|\bor higher\b|\bat or above\b|>=|\u2265|(?<=\d)\s*\+", re.I)
+_UP_STRICT = re.compile(r"\babove\b|\bmore than\b|\bover\b|\bgreater than\b|\bhigher than\b|(?<![<>])>(?!=)", re.I)
+_DOWN_INCL = re.compile(r"\bat most\b|\bor less\b|\bor fewer\b|\bor below\b|\bor lower\b|\bat or below\b|<=|\u2264", re.I)
+_DOWN_STRICT = re.compile(r"\bbelow\b|\bunder\b|\bless than\b|\bfewer than\b|\blower than\b|(?<![<>])<(?!=)", re.I)
+
+
+def threshold_styles(text):
+    """Return {(direction, style)} for threshold wording in a market title.
+    Inclusive phrases ("or above", "at least", "40+") are removed before looking for strict words."""
+    t = " ".join(str(text or "").lower().replace("\u2019", "'").split())
+    out = set()
+    if _UP_INCL.search(t):
+        out.add(("up", "inclusive"))
+    if _DOWN_INCL.search(t):
+        out.add(("down", "inclusive"))
+    t2 = _UP_INCL.sub(" ", t)
+    t2 = _DOWN_INCL.sub(" ", t2)
+    if _UP_STRICT.search(t2):
+        out.add(("up", "strict"))
+    if _DOWN_STRICT.search(t2):
+        out.add(("down", "strict"))
+    return out
+
+
+def _phrase(text, direction, style):
+    t = " ".join(str(text or "").split())
+    pats = {("up", "inclusive"): _UP_INCL, ("up", "strict"): _UP_STRICT,
+            ("down", "inclusive"): _DOWN_INCL, ("down", "strict"): _DOWN_STRICT}
+    m = pats[(direction, style)].search(t)
+    if not m:
+        return None
+    tail = t[m.end():m.end() + 12]
+    num = re.match(r"\s*\$?\d[\d,]*(?:\.\d+)?\s*(?:%|\u00b0[CF]?|\u00a2)?", tail)
+    head = t[:m.start()]
+    pre = re.search(r"(?<![\d.])\d[\d,]*(?:\.\d+)?\s*$", head)
+    frag = (pre.group(0) if pre else "") + m.group(0) + (num.group(0) if num and m.group(0).strip() != "+" else "")
+    return " ".join(frag.split())
+
+
+def threshold_mismatch(ptext, ktext):
+    """If one venue words a threshold inclusively and the other strictly (same direction),
+    return a short note; otherwise None."""
+    ps, ks = threshold_styles(ptext), threshold_styles(ktext)
+    for d in ("up", "down"):
+        for a, b in (("inclusive", "strict"), ("strict", "inclusive")):
+            if (d, a) in ps and (d, b) in ks and (d, b) not in ps and (d, a) not in ks:
+                pa, kb = _phrase(ptext, d, a), _phrase(ktext, d, b)
+                return 'Inclusive vs strict threshold: Polymarket "{}" ({}) vs Kalshi "{}" ({}). A value exactly at the threshold can resolve differently.'.format(
+                    pa or a, a, kb or b, b)
+    return None
+
+
 def make_pair(p, k, jac, ptk, ktk):
     pair = {
         "pairId": "P{}-K{}".format(p["marketId"], k["marketId"]),
@@ -682,9 +784,35 @@ def make_pair(p, k, jac, ptk, ktk):
         flag = "same_criteria_likely"
     else:
         flag = "similar_check_rules"
+    # v1.4: inclusive ("at least 40", "40+", ">= 40") vs strict ("Above 40", "> 40") wording
+    ptext = " ".join(x for x in [p.get("_question") or p["question"], p.get("_group")] if x)
+    ktext = " ".join(x for x in [k.get("_title") or k["question"], k.get("outcomeLabel")] if x)
+    tnote = threshold_mismatch(ptext, ktext)
+    pair["thresholdMismatch"] = bool(tnote)
+    pair["thresholdNote"] = tnote
+    if tnote and flag == "same_criteria_likely":
+        flag = "similar_check_rules"
     pair["resolutionMatch"] = flag
     pair["resolutionDateDiffHours"] = rnd(dh, 1)
     pair["rulesKeywordOverlap"] = rnd(roverlap, 3)
+
+    # v1.4 thin-book / low-liquidity flag
+    g = pair.get("grossSpreadCents")
+    extreme = g is None or abs(g) >= THIN_EXTREME_SPREAD_CENTS
+    reasons = []
+    pl = p["liquidity"]
+    if pl is None or pl < THIN_POLY_LIQUIDITY_USD:
+        reasons.append("Polymarket liquidity {} < ${:,.0f}".format("unknown" if pl is None else "${:,.0f}".format(pl), THIN_POLY_LIQUIDITY_USD))
+    tobv = pair["kalshiTopOfBookUsd"]
+    if tobv is None or tobv < THIN_KALSHI_TOP_OF_BOOK_USD:
+        reasons.append("Kalshi top of book {} < ${:,.0f}".format("unknown" if tobv is None else "${:,.2f}".format(tobv), THIN_KALSHI_TOP_OF_BOOK_USD))
+    oi = k["liquidity"]
+    if oi is None or oi < THIN_KALSHI_OPEN_INTEREST:
+        reasons.append("Kalshi open interest {} < {:,.0f} contracts".format("unknown" if oi is None else "{:,.0f}".format(oi), THIN_KALSHI_OPEN_INTEREST))
+    thin = bool(extreme and reasons)
+    pair["thinBook"] = thin
+    pair["lowLiquidityFlag"] = thin
+    pair["thinBookReason"] = ("Extreme or unavailable spread with low liquidity: " + "; ".join(reasons)) if thin else None
     return pair
 
 
@@ -832,7 +960,7 @@ def main():
         log("Venue failure (venueStatus={}); exit 1 without overwriting existing docs/ data.".format(venue_status))
         return 1
 
-    chosen = select(rows_by_venue)
+    chosen, settled_excluded = select(rows_by_venue, datetime.now(timezone.utc))
     counts = {v: sum(1 for r in chosen if r["venue"] == v) for v in ("polymarket", "kalshi")}
     updated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -872,7 +1000,7 @@ def main():
     payload = {
         "updatedAt": updated,
         "snapshotUtc": updated,
-        "schemaVersion": "1.3",
+        "schemaVersion": "1.4",
         "venueFetchedAt": venue_fetched,
         "venueStatus": venue_status,
         "executable": False,
@@ -889,7 +1017,7 @@ def main():
             "probability": "Price of the first listed outcome (probabilityOf), 0-1.",
             "priceChange24h": "Change in that price over ~24h, in probability points (0-1).",
             "liquidity": "Polymarket: liquidity in USD. Kalshi: open interest in contracts.",
-            "selection": "Per venue: 15 highest 24h-volume markets + 10 biggest absolute 24h movers (volume floor applied), topped up by volume to 50.",
+"selection": "Per venue: 15 highest 24h-volume markets + 10 biggest absolute 24h movers (volume floor applied), topped up by volume to 50. v1.4: resolved / closed / settled markets are excluded from this selection (closed or resolved flag, not accepting orders, probability <= 0.005 or >= 0.995, or end/close time already passed).",
             "crossVenuePairs": "Polymarket Yes/No markets matched to Kalshi markets by IDF-weighted token similarity of normalized titles (Jaccard >= 0.80; years/strikes/dates must be identical; above/below direction must agree; any other unmatched word must be a filler word), one-to-one.",
             "grossSpreadCents": "Best of two directions: buy YES on one venue and NO on the other at the current best asks. gross = 100 - (YES ask on venue A + NO ask on venue B), in cents per $1 pair. Positive = a price gap before fees.",
             "netSpreadCents": "Estimated net spread = gross spread minus estimated taker fees on both legs. Kalshi fee estimate: 0.07 x P x (1-P) per contract (standard schedule, multiplier 1). Polymarket fee estimate: feeSchedule.rate x [P x (1-P)]^exponent from each market's public Gamma metadata (0 if feesEnabled is false). Estimates exclude rounding, rebates and slippage.",
@@ -900,7 +1028,9 @@ def main():
             "id": "Stable deterministic row id: markets use <venue>:<marketId> (polymarket:<id> / kalshi:<ticker>); pairs use pair:<polymarketId>:<kalshiTicker>.",
             "venueFetchedAt": "venueFetchedAt.{polymarket,kalshi} = exact UTC time each venue's public API pull finished. Each market carries fetchedAtUtc (its venue's pull time); each pair carries polymarketFetchedAtUtc and kalshiFetchedAtUtc. The two venues are pulled one after the other, so their prices are not simultaneous.",
             "venueStatus": "venueStatus.{polymarket,kalshi} = ok | error. If either venue fails (exception or 0 markets returned) the run exits non-zero before writing, so the previous snapshot stays published unchanged.",
-            "matchConfidence": "high = matchScore >= 0.90 and resolutionMatch same_criteria_likely; medium = matchScore >= 0.80 or resolutionMatch similar_check_rules; check = everything else. Heuristic only.",
+"matchConfidence": "high = matchScore >= 0.90 and resolutionMatch same_criteria_likely; medium = matchScore >= 0.80 or resolutionMatch similar_check_rules; check = everything else. Heuristic only.",
+            "thresholdMismatch": "v1.4: true when one venue words the threshold inclusively (at least, or more, >=, or above, N+) and the other strictly (above, more than, over, >), or at most / <= / or below vs below / under / <. Such pairs are never same_criteria_likely (downgraded to similar_check_rules) and matchConfidence is capped at medium. thresholdNote explains the mismatch.",
+            "thinBook": "v1.4: thinBook / lowLiquidityFlag = true when the pair has an extreme spread (|best gross spread| >= 5 cents, or no computable spread because a leg has no quote) AND at least one venue looks thin: Polymarket liquidity < $1,000, Kalshi top-of-book size on the leg used < $25, or Kalshi open interest < 100 contracts. thinBookReason lists the triggered conditions.",
             "executable": "false: 6-hour snapshot, non-executable reference data. Quotes and depth move between runs.",
         },
         "errors": errors or None,
@@ -918,6 +1048,9 @@ def main():
             "matchConfidenceCounts": conf_counts,
         },
         "crossVenuePairs": pairs_out,
+        "selectionExcluded": {"settledOrClosed": sum(settled_excluded.values()), "byReason": settled_excluded},
+        "thinBookPairs": sum(1 for x in pairs_out if x.get("thinBook")),
+        "thresholdMismatchPairs": sum(1 for x in pairs_out if x.get("thresholdMismatch")),
     }
     write_atomic(os.path.join(DOCS, "data.json"), json.dumps(payload, indent=1, ensure_ascii=False) + "\n")
 
@@ -954,6 +1087,10 @@ def main():
             "executable": "false",
             "matchConfidence": pr_.get("matchConfidence"),
             "polymarketFetchedAtUtc": pr_.get("polymarketFetchedAtUtc"), "kalshiFetchedAtUtc": pr_.get("kalshiFetchedAtUtc"),
+            "thinBook": "true" if pr_.get("thinBook") else "false",
+            "lowLiquidityFlag": "true" if pr_.get("lowLiquidityFlag") else "false",
+            "thresholdMismatch": "true" if pr_.get("thresholdMismatch") else "false",
+            "thresholdNote": pr_.get("thresholdNote"),
         })
     write_atomic(os.path.join(DOCS, "spreads.csv"), buf.getvalue())
     write_atomic(os.path.join(DOCS, "meta.json"), json.dumps({"updatedAt": updated, "count": len(chosen), "countsByVenue": counts,
@@ -964,6 +1101,8 @@ def main():
         len(chosen), counts["polymarket"], counts["kalshi"], len(pairs), positive_net, history_len, time.time() - t0,
         "  [partial: {}]".format(", ".join(errors)) if errors else ""))
     log("  venueFetchedAt {} venueStatus {} matchConfidence {}".format(venue_fetched, venue_status, conf_counts))
+    log("  settled/closed excluded from top-50: {} | thinBook pairs {} | thresholdMismatch pairs {}".format(
+        settled_excluded, sum(1 for x in pairs_out if x.get("thinBook")), sum(1 for x in pairs_out if x.get("thresholdMismatch"))))
     return 0
 
 
