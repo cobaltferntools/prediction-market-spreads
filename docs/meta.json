@@ -1,22 +1,22 @@
 {
- "updatedAt": "2026-12-21T06:53:36Z",
+ "updatedAt": "2026-12-21T12:40:26Z",
  "count": 50,
  "countsByVenue": {
   "polymarket": 25,
   "kalshi": 25
  },
- "matchedPairs": 128,
- "historySnapshots": 5,
+ "matchedPairs": 133,
+ "historySnapshots": 6,
  "venueFetchedAt": {
-  "polymarket": "2026-12-21T06:52:27Z",
-  "kalshi": "2026-12-21T06:53:36Z"
+  "polymarket": "2026-12-21T12:39:13Z",
+  "kalshi": "2026-12-21T12:40:26Z"
  },
  "venueStatus": {
   "polymarket": "ok",
   "kalshi": "ok"
  },
  "matchConfidenceCounts": {
-  "medium": 67,
+  "medium": 72,
   "high": 61
  }
 }
