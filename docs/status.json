@@ -1,0 +1,23 @@
+{
+ "schemaVersion": "2.0",
+ "status": "ok",
+ "lastSuccessUtc": "2026-12-21T22:18:03Z",
+ "nextExpectedRunUtc": "2026-12-22T04:18:03Z",
+ "refreshEveryHours": 6,
+ "venuePullGapSeconds": 106,
+ "venueFetchedAt": {
+  "polymarket": "2026-12-21T22:16:17Z",
+  "kalshi": "2026-12-21T22:18:03Z"
+ },
+ "venueStatus": {
+  "polymarket": "ok",
+  "kalshi": "ok"
+ },
+ "matchedPairs": 120,
+ "matchConfidenceCounts": {
+  "high": 60,
+  "medium": 60
+ },
+ "rejectedSampleCount": 25,
+ "historySnapshots": 8
+}

@@ -91,26 +91,57 @@ td.ordcell{padding:6px}
 .nextref{color:#cfd8e3;font-weight:600;white-space:nowrap}
 .listnote{font-size:12px;color:var(--muted);margin:-4px 0 10px}
 .copymsg{font-size:13px;color:var(--accent)}
+.ver{display:inline-block;padding:1px 7px;border-radius:999px;background:rgba(63,185,138,.16);color:var(--accent);font-weight:700;font-size:11px;margin-left:6px;letter-spacing:.03em;vertical-align:middle}
+.gapwarn{margin:8px 0 0;padding:8px 12px;border:1px solid rgba(245,165,36,.45);border-radius:8px;background:rgba(245,165,36,.1);color:#ffd58a;font-size:13px;display:none}
+.gapwarn.show{display:block}
+.tiersum{font-size:12px;color:var(--muted);padding:3px 9px;border:1px solid var(--line);border-radius:999px;background:var(--panel);white-space:nowrap}
+.tiersum b{color:var(--text)}
+.rejbox{margin:16px 0 0;border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
+.rejbox summary{cursor:pointer;padding:12px 14px;font-weight:600;color:var(--text);background:var(--panel2);list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.rejbox summary::-webkit-details-marker{display:none}
+.rejbox summary::after{content:"Show \25BE";font-size:12px;color:var(--muted);font-weight:500}
+.rejbox[open] summary::after{content:"Hide \25B4"}
+.rejbox .rejinner{padding:12px 14px}
+.rpill{display:inline-block;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
+.rpill.different_numbers{background:rgba(248,81,73,.16);color:#ff9b95}
+.rpill.direction_mismatch{background:rgba(245,165,36,.18);color:#ffd58a}
+.rpill.unmatched_non_filler{background:rgba(90,169,255,.16);color:#9ccaff}
+.rpill.below_threshold{background:rgba(139,152,168,.18);color:#c2ccd8}
+.builder{margin:22px 0;padding:18px;border:1px solid #2b4a3d;border-radius:12px;background:linear-gradient(135deg,#10201a,#121821)}
+.builder h2{margin:0 0 6px;font-size:19px}
+.builder p.bsub{margin:0 0 14px;color:var(--muted);font-size:14px}
+.bgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+@media (max-width:860px){.bgrid{grid-template-columns:1fr}}
+.bfields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.bfield{display:flex;flex-direction:column;gap:4px}
+.bfield.full{grid-column:1 / -1}
+.bfield label{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.03em}
+.bfield input,.bfield select{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:14px;width:100%}
+.bcode{margin:0;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#cfe7dc;overflow-x:auto;max-height:260px}
+.bactions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.bnote{font-size:12.5px;color:var(--muted);margin:10px 0 0}
 @media (max-width:640px){header h1{font-size:21px}}
 </style>
 </head>
 <body>
 <div class="wrap">
 <header>
-  <div class="brand">Cobaltfern Tools · Free live data</div>
+  <div class="brand">Cobaltfern Tools · Free live data <span class="ver">v2.0</span></div>
   <h1>Polymarket vs Kalshi Tracker: Top Markets, 24h Movers &amp; Spreads</h1>
   <p class="sub">The highest-volume and biggest 24h-moving open markets on Polymarket and Kalshi, from their public APIs. Refreshed every 6 hours by GitHub Actions.</p>
   <p class="fresh" id="freshness">Last successful refresh: …</p>
   <p class="fresh" id="venuepulls">Venue pull times: …</p>
+  <div class="gapwarn" id="gapwarn" role="status"></div>
 </header>
 <div class="stale" id="stalebanner" role="alert"></div>
 
 <section class="cta" aria-label="Get the full feed">
-  <div class="txt"><strong>Need hourly alerts, custom filters, or MCP access for your AI agent?</strong><br>
-  Run <code>cobaltfern/prediction-markets-feed</code> on Apify (pay per market, no monthly subscription): both venues in one normalized list, keyword/volume/probability filters, odds-change alerts, JSON/CSV, and a hosted MCP endpoint.</div>
+  <div class="txt"><strong>Need 15-minute runs, custom filters, or MCP access? Try it free on Apify.</strong><br>
+  Apify's <strong>$5/month free tier</strong> covers ~5,000 markets/month on <code>cobaltfern/prediction-markets-feed</code> ($0.001/market, no credit card needed to test). <a href="#apify-builder">Build your input JSON below</a>.</div>
   <div class="btns">
-    <a class="btn primary" href="https://apify.com/cobaltfern/prediction-markets-feed" rel="noopener">Open on Apify</a>
+    <a class="btn primary" href="https://apify.com/cobaltfern/prediction-markets-feed" rel="noopener">Try free on Apify</a>
     <a class="btn" href="https://mcp.apify.com/?actors=cobaltfern/prediction-markets-feed" rel="noopener">Use via MCP</a>
+    <a class="btn" href="https://github.com/cobaltferntools/prediction-market-spreads/issues/new" rel="noopener">Report a bad match or bug</a>
   </div>
 </section>
 
@@ -175,6 +206,11 @@ td.ordcell{padding:6px}
 <div><span class="snapbadge" id="snapbadge">6-hour snapshot · Non-executable reference data (quotes and depth move between runs)</span></div>
 <p class="note">Overlapping markets matched by normalized-title similarity. Each pair shows <strong>both orderings</strong> side by side: <strong>A</strong> = buy YES on Polymarket + buy NO on Kalshi, <strong>B</strong> = buy YES on Kalshi + buy NO on Polymarket, each with the combined cost (sum) of both legs per $1 payout. The cheaper ordering is outlined in green; a positive estimated net spread is shown in green. <strong>Gross spread</strong> = 100¢ − combined cost, in cents per $1 pair. <strong>Est. net spread</strong> subtracts estimated taker fees on both legs (Kalshi standard 0.07 × P × (1−P); Polymarket per-market fee rate from its public metadata). Liquidity columns show only what the public APIs return: Polymarket market liquidity (USD) and the USD size at Kalshi's best price on the leg used. Full order-book depth is not available, so always check the books. <strong>Resolution</strong> is a heuristic; hover a badge and read both venues' rules before trading. <strong>Persistence</strong> = consecutive ~6h snapshots the pair has been matched. <a href="history.json">history.json</a></p>
 <div class="controls">
+  <div class="seg" role="group" aria-label="Filter pairs by match confidence">
+    <button data-conf="all" class="on">All confidence</button>
+    <button data-conf="high">High only</button>
+    <button data-conf="medium">Medium</button>
+  </div>
   <div class="seg" role="group" aria-label="Filter pairs by resolution flag">
     <button data-res="all" class="on">All pairs</button>
     <button data-res="same_criteria_likely">Same criteria likely</button>
@@ -183,6 +219,7 @@ td.ordcell{padding:6px}
   </div>
   <label class="muted"><input type="checkbox" id="posonly"> Positive net spread only</label>
   <input type="search" id="pq" placeholder="Search matched pairs…" aria-label="Search matched pairs">
+  <span class="tiersum" id="tiersum" title="Breakdown of matched pairs by matchConfidence">…</span>
   <span class="muted" id="pcount"></span>
   <a class="btn" href="spreads.csv" download>Download spreads CSV</a>
   <a class="btn" href="data.json" download>Download JSON</a>
@@ -204,6 +241,64 @@ td.ordcell{padding:6px}
   <tbody id="prows"><tr><td colspan="10" class="empty">Loading…</td></tr></tbody>
 </table>
 </div>
+
+<details class="rejbox" id="rejected-details">
+  <summary>Rejected candidates (sample) &mdash; <span id="rejcount">0</span> near-miss pairs filtered out by matcher guards</summary>
+  <div class="rejinner">
+    <p class="note" style="margin-top:0">To keep false positives out of the spreads table, candidate pairs are rejected when numbers/strikes/dates differ (<code>different_numbers</code>), above/below direction disagrees (<code>direction_mismatch</code>), extra non-filler tokens remain (<code>unmatched_non_filler</code>), or IDF-weighted Jaccard falls below 0.80 (<code>below_threshold</code>). Below is a sample of up to 25 near-misses from this run so you can audit the matcher.</p>
+    <div class="tblwrap">
+      <table id="rejtbl">
+        <thead><tr>
+          <th>Polymarket market</th>
+          <th>Kalshi market</th>
+          <th class="num">Similarity</th>
+          <th>Reject reason</th>
+          <th>Detail</th>
+        </tr></thead>
+        <tbody id="rejrows"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</details>
+
+<section class="builder" id="apify-builder" aria-label="Build Apify input JSON">
+  <h2>Need 15-minute runs or custom market filters? Try it free on Apify</h2>
+  <p class="bsub">Generate a ready-to-paste input JSON for <code>cobaltfern/prediction-markets-feed</code>. Apify's <strong>$5/month free tier</strong> covers ~5,000 markets/month at $0.001/market — no credit card needed to test, and you can schedule runs every 15 minutes or connect via MCP.</p>
+  <div class="bgrid">
+    <div class="bfields">
+      <div class="bfield">
+        <label for="b-venue">Venue</label>
+        <select id="b-venue">
+          <option value="both">Both (Polymarket + Kalshi)</option>
+          <option value="polymarket">Polymarket only</option>
+          <option value="kalshi">Kalshi only</option>
+        </select>
+      </div>
+      <div class="bfield">
+        <label for="b-minvol">Min 24h volume</label>
+        <input type="number" id="b-minvol" min="0" step="100" value="1000">
+      </div>
+      <div class="bfield">
+        <label for="b-max">Max markets</label>
+        <input type="number" id="b-max" min="10" max="5000" step="10" value="200">
+      </div>
+      <div class="bfield">
+        <label for="b-kw">Keyword filter (comma-separated)</label>
+        <input type="text" id="b-kw" placeholder="e.g. Fed, bitcoin, election">
+      </div>
+    </div>
+    <div>
+      <pre class="bcode" id="apify-json">{}</pre>
+      <div class="bactions">
+        <button type="button" class="btn primary" id="copy-apify-json">Copy JSON</button>
+        <a class="btn" href="https://apify.com/cobaltfern/prediction-markets-feed" target="_blank" rel="noopener">Open prediction-markets-feed on Apify &rarr;</a>
+        <a class="btn" href="https://github.com/cobaltferntools/prediction-market-spreads/issues/new" target="_blank" rel="noopener">Report a bad match or bug</a>
+        <span class="copymsg" id="copyjsonmsg" role="status" aria-live="polite"></span>
+      </div>
+      <p class="bnote">Early testers welcome — if you spot a bad pair, fee mismatch, or missing market, <a href="https://github.com/cobaltferntools/prediction-market-spreads/issues/new" target="_blank" rel="noopener">open a GitHub issue</a> and we'll fix it fast.</p>
+    </div>
+  </div>
+</section>
 </section>
 
 <section class="method" id="methodology" aria-label="Methodology and changelog">
@@ -230,9 +325,17 @@ td.ordcell{padding:6px}
   <li><strong>Shareable filters:</strong> the venue, list, search, sort, pair resolution filter, “positive net only” and pair search are kept in the page URL. Use <em>Copy filtered link</em> to share exactly the view you see.</li>
   <li><strong>Failure policy:</strong> <code>venueStatus</code> records <code>ok</code> or <code>error</code> for each venue. If either venue fails mid-refresh (an exception after retries, or 0 markets returned), or cross-venue matching fails, the update exits with an error <em>before</em> writing anything, so <code>data.json</code>, <code>data.csv</code>, <code>spreads.csv</code>, <code>meta.json</code> and <code>history.json</code> keep the previous complete snapshot. Nothing is replaced with empty or zeroed data; the previous snapshot stays live and the stale-data banner appears once it is more than 12 hours old.</li>
   <li><strong>Snapshots are non-executable:</strong> quotes and depth move between 6-hour runs; nothing here is a live, tradeable quote.</li>
-  <li><strong>Downloads:</strong> <a href="data.csv">data.csv</a> (top-50 markets), <a href="spreads.csv">spreads.csv</a> (matched pairs, both orderings), <a href="data.json">data.json</a>, <a href="history.json">history.json</a>. CSV files carry <code>snapshot_utc</code> and <code>id</code> on every row.</li>
+  <li><strong>Downloads:</strong> <a href="data.csv">data.csv</a> (top-50 markets), <a href="spreads.csv">spreads.csv</a> (matched pairs, both orderings), <a href="data.json">data.json</a>, <a href="status.json">status.json</a> (machine-readable freshness &amp; pull gap), <a href="history.json">history.json</a>. CSV files carry <code>snapshot_utc</code> and <code>id</code> on every row.</li>
 </ul>
 <h3>Changelog</h3>
+<div class="cl"><b>2026-12-21 · v2.0</b>
+  <ul>
+    <li>Confidence-first default sorting on the cross-venue spreads table (<code>high</code> confidence pairs always rank above <code>medium</code>, ordered by estimated net spread within each tier), plus a Confidence filter (All / High only / Medium) synced to the URL and a tier split summary.</li>
+    <li>Transparent collapsible <em>Rejected candidates (sample)</em> table showing up to 25 near-miss pairs filtered out by matcher guards (<code>different_numbers</code>, <code>direction_mismatch</code>, <code>unmatched_non_filler</code>, <code>below_threshold</code>).</li>
+    <li>Run-level <code>venuePullGapSeconds</code> shown in the header (with an amber notice if &gt; 300s) and new machine-readable <a href="status.json">status.json</a> exposing <code>lastSuccessUtc</code>, <code>nextExpectedRunUtc</code>, <code>refreshEveryHours</code>, <code>venuePullGapSeconds</code>, and <code>schemaVersion: "2.0"</code>.</li>
+    <li>Interactive Apify input JSON builder for <code>cobaltfern/prediction-markets-feed</code> (highlighting Apify's $5/month free tier) and direct bug / bad-match reporting links.</li>
+  </ul>
+</div>
 <div class="cl"><b>2026-12-21 · v1.4</b>
   <ul>
     <li>Resolved, closed and settled markets (closed/resolved flag, price at 0.00 or 1.00, end date passed) are excluded from the Top volume and 24h movers lists.</li>
@@ -276,6 +379,7 @@ td.ordcell{padding:6px}
 <footer>
   <p><strong>Notes:</strong> Polymarket volume is in USD; Kalshi volume is in contracts, so sorting by Volume orders each venue by its own 24h-volume rank and interleaves them. “Prob.” is the price of the outcome named under the market. Spread = best ask − best bid. 24h Move is the change in price over about 24 hours, in percentage points.</p>
   <p>Data: <a href="https://polymarket.com" rel="noopener nofollow">Polymarket</a> public Gamma API and <a href="https://kalshi.com" rel="noopener nofollow">Kalshi</a> public market data API. Source code: <a href="https://github.com/cobaltferntools/prediction-market-spreads" rel="noopener">github.com/cobaltferntools/prediction-market-spreads</a>. Full feed with filters and alerts: <a href="https://apify.com/cobaltfern/prediction-markets-feed" rel="noopener">cobaltfern/prediction-markets-feed</a>. More tools from <a href="https://apify.com/cobaltfern" rel="noopener">Cobaltfern Tools on Apify</a>, including <a href="https://apify.com/cobaltfern/ats-job-feed" rel="noopener">ats-job-feed</a>.</p>
+  <p>Machine-readable status: <a href="status.json">status.json</a> · Found a bad match or bug? <a href="https://github.com/cobaltferntools/prediction-market-spreads/issues/new" rel="noopener">Open an issue on GitHub</a> · Schema v2.0.</p>
   <p>Informational only. Not financial, investment or trading advice. Not affiliated with or endorsed by Polymarket or Kalshi. Built by Cobaltfern Tools with AI assistance.</p>
 </footer>
 </div>
@@ -369,6 +473,7 @@ td.ordcell{padding:6px}
     if (state.q) u.set("q", state.q);
     if (state.sort !== "rank") u.set("sort", state.sort);
     if (state.dir !== (state.sort === "rank" || state.sort === "close" || state.sort === "volume" ? 1 : -1)) u.set("dir", state.dir > 0 ? "asc" : "desc");
+    if (ps.conf !== "all") u.set("conf", ps.conf);
     if (ps.res !== "all") u.set("res", ps.res);
     if (ps.pos) u.set("pos", "1");
     if (ps.q) u.set("pq", ps.q);
@@ -386,6 +491,7 @@ td.ordcell{padding:6px}
     state.sort = pick("sort", ["rank", "move", "volume", "spread", "probability", "close", "persist"], "rank");
     state.dir = (state.sort === "rank" || state.sort === "close" || state.sort === "volume") ? 1 : -1;
     if (u.get("dir") === "asc") state.dir = 1; else if (u.get("dir") === "desc") state.dir = -1;
+    ps.conf = pick("conf", ["all", "high", "medium"], "all");
     ps.res = pick("res", ["all", "same_criteria_likely", "similar_check_rules", "different_dates"], "all");
     ps.pos = u.get("pos") === "1";
     ps.q = u.get("pq") || "";
@@ -396,6 +502,7 @@ td.ordcell{padding:6px}
     setSeg("data-list", state.list);
     $("q").value = state.q;
     $("sort").value = ["rank","move","volume","spread","probability","close"].indexOf(state.sort) >= 0 ? state.sort : "rank";
+    setSeg("data-conf", ps.conf);
     setSeg("data-res", ps.res);
     $("posonly").checked = ps.pos;
     $("pq").value = ps.q;
@@ -439,7 +546,8 @@ td.ordcell{padding:6px}
   });
 
   // ---------- cross-venue pairs ----------
-  ps = { res: "all", pos: false, q: "", sort: "net", dir: -1, pairs: [] };
+  ps = { conf: "all", res: "all", pos: false, q: "", sort: "net", dir: -1, pairs: [], rejected: [] };
+  var CONF_ORDER = { high: 0, medium: 1, check: 2 };
   var CONF_LABEL = { high: "High confidence", medium: "Medium confidence", check: "Check match" };
   var CONF_TIP = {
     high: "Match score >= 0.90 and resolution flag 'same criteria likely'. Still a heuristic; read both venues' rules.",
@@ -503,13 +611,23 @@ td.ordcell{padding:6px}
   }
   function renderPairs(){
     var q = ps.q.toLowerCase();
+    var tierCounts = { high: 0, medium: 0, check: 0 };
+    ps.pairs.forEach(function(p){ var cf = confOf(p); tierCounts[cf] = (tierCounts[cf] || 0) + 1; });
+    $("tiersum").innerHTML = "<b>" + tierCounts.high + "</b> high &middot; <b>" + tierCounts.medium + "</b> medium" + (tierCounts.check ? " &middot; <b>" + tierCounts.check + "</b> check" : "");
     var rows = ps.pairs.filter(function(p){
+      if (ps.conf !== "all" && confOf(p) !== ps.conf) return false;
       if (ps.res !== "all" && p.resolutionMatch !== ps.res) return false;
       if (ps.pos && !((p.netSpreadCents || 0) > 0)) return false;
       if (q && ((p.polymarket.question || "") + " " + (p.kalshi.question || "") + " " + (p.polymarket.outcomeLabel || "")).toLowerCase().indexOf(q) < 0) return false;
       return true;
     });
     rows.sort(function(a, b){
+      // v2.0: default sort ("net") always puts high confidence above medium, ordered by net spread within each tier.
+      if (ps.sort === "net") {
+        var ca = CONF_ORDER[confOf(a)] != null ? CONF_ORDER[confOf(a)] : 2;
+        var cb = CONF_ORDER[confOf(b)] != null ? CONF_ORDER[confOf(b)] : 2;
+        if (ca !== cb) return ca - cb;
+      }
       var ka = pkey(a), kb = pkey(b);
       if (ka == null && kb == null) return 0;
       if (ka == null) return 1;
@@ -542,13 +660,75 @@ td.ordcell{padding:6px}
     }).join("");
     syncUrl();
   }
-  Array.prototype.forEach.call(document.querySelectorAll("button[data-res]"), function(b){
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-conf]"), function(b){
     b.addEventListener("click", function(){
-      ps.res = b.getAttribute("data-res");
-      Array.prototype.forEach.call(document.querySelectorAll("button[data-res]"), function(x){ x.classList.toggle("on", x === b); });
+      ps.conf = b.getAttribute("data-conf");
+      setSeg("data-conf", ps.conf);
       renderPairs();
     });
   });
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-res]"), function(b){
+    b.addEventListener("click", function(){
+      ps.res = b.getAttribute("data-res");
+      setSeg("data-res", ps.res);
+      renderPairs();
+    });
+  });
+  var REJ_LABELS = {
+    different_numbers: "different_numbers",
+    direction_mismatch: "direction_mismatch",
+    unmatched_non_filler: "unmatched_non_filler",
+    below_threshold: "below_threshold"
+  };
+  function renderRejected(){
+    var list = ps.rejected || [];
+    $("rejcount").textContent = list.length;
+    var tb = $("rejrows");
+    if (!list.length){
+      tb.innerHTML = '<tr><td colspan="5" class="empty">No rejected near-miss candidates recorded in this snapshot.</td></tr>';
+      return;
+    }
+    tb.innerHTML = list.map(function(r){
+      var pLink = r.polymarketUrl ? '<a href="' + esc(r.polymarketUrl) + '" target="_blank" rel="noopener nofollow">' + esc(r.polymarketTitle) + "</a>" : esc(r.polymarketTitle);
+      var kLink = r.kalshiUrl ? '<a href="' + esc(r.kalshiUrl) + '" target="_blank" rel="noopener nofollow">' + esc(r.kalshiTitle) + "</a>" : esc(r.kalshiTitle);
+      return "<tr>" +
+        "<td>" + pLink + "</td>" +
+        "<td>" + kLink + "</td>" +
+        '<td class="num">' + (r.similarity == null ? "\u2013" : Number(r.similarity).toFixed(3)) + "</td>" +
+        '<td><span class="rpill ' + esc(r.rejectReason || "") + '">' + esc(REJ_LABELS[r.rejectReason] || r.rejectReason || "\u2013") + "</span></td>" +
+        '<td class="muted">' + esc(r.detail || "\u2013") + "</td>" +
+      "</tr>";
+    }).join("");
+  }
+  function updateApifyBuilder(){
+    var v = $("b-venue").value;
+    var sources = v === "both" ? ["polymarket", "kalshi"] : [v];
+    var kwRaw = $("b-kw").value.trim();
+    var keywords = kwRaw ? kwRaw.split(",").map(function(s){ return s.trim(); }).filter(Boolean) : [];
+    var minVol = Math.max(0, parseInt($("b-minvol").value, 10) || 0);
+    var maxItems = Math.max(10, Math.min(5000, parseInt($("b-max").value, 10) || 200));
+    var cfg = {
+      sources: sources,
+      minVolume24h: minVol,
+      maxItems: maxItems,
+      skipInactive: true,
+      matchCrossVenue: v === "both",
+      sortBy: v === "both" ? "crossVenueSpread" : "volume24h"
+    };
+    if (keywords.length) cfg.keywords = keywords;
+    $("apify-json").textContent = JSON.stringify(cfg, null, 2);
+  }
+  ["b-venue", "b-minvol", "b-max", "b-kw"].forEach(function(id){
+    var el = $(id);
+    if (el) el.addEventListener(id === "b-venue" ? "change" : "input", updateApifyBuilder);
+  });
+  $("copy-apify-json").addEventListener("click", function(){
+    var txt = $("apify-json").textContent, msg = $("copyjsonmsg");
+    function done(ok){ msg.textContent = ok ? "JSON copied!" : "Copy failed; select text manually"; setTimeout(function(){ msg.textContent = ""; }, 2500); }
+    function fb(){ try { var ta = document.createElement("textarea"); ta.value = txt; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0"; document.body.appendChild(ta); ta.select(); var ok = document.execCommand("copy"); document.body.removeChild(ta); done(ok); } catch (e) { done(false); } }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(function(){ done(true); }, fb); else fb();
+  });
+  updateApifyBuilder();
   $("posonly").addEventListener("change", function(e){ ps.pos = e.target.checked; renderPairs(); });
   $("pq").addEventListener("input", function(e){ ps.q = e.target.value; renderPairs(); });
   Array.prototype.forEach.call(document.querySelectorAll("th[data-psort]"), function(th){
@@ -607,7 +787,20 @@ td.ordcell{padding:6px}
     VF.polymarket = vf.polymarket || null; VF.kalshi = vf.kalshi || null;
     if (!VF.polymarket || !VF.kalshi) state.rows.forEach(function(r){ if (r.fetchedAtUtc && !VF[r.venue]) VF[r.venue] = r.fetchedAtUtc; });
     function vtxt(v){ var n = v === "polymarket" ? "Polymarket" : "Kalshi"; return n + " pulled " + (VF[v] ? String(VF[v]).replace("T", " ").replace("Z", " UTC") : "time not recorded") + (vs[v] && vs[v] !== "ok" ? " (" + vs[v] + ")" : ""); }
-    $("venuepulls").textContent = "Venue pull times: " + vtxt("polymarket") + " · " + vtxt("kalshi") + ". Venues are pulled one after the other, so prices are not simultaneous.";
+    var gapS = d.venuePullGapSeconds;
+    if (gapS == null && VF.polymarket && VF.kalshi) {
+      var dp = Date.parse(VF.polymarket), dk = Date.parse(VF.kalshi);
+      if (!isNaN(dp) && !isNaN(dk)) gapS = Math.round(Math.abs(dk - dp) / 1000);
+    }
+    var gapTxt = gapS != null ? " · Venue pull gap: " + gapS + "s" : "";
+    $("venuepulls").textContent = "Venue pull times: " + vtxt("polymarket") + " · " + vtxt("kalshi") + gapTxt + ". Venues are pulled one after the other, so prices are not simultaneous.";
+    var gw = $("gapwarn");
+    if (gapS != null && gapS > 300) {
+      gw.textContent = "Notice: Polymarket and Kalshi pulls were " + gapS + " seconds apart (> 5 minutes), so cross-venue quotes may reflect price movement between fetches.";
+      gw.classList.add("show");
+    } else {
+      gw.classList.remove("show");
+    }
     $("pth-poly").textContent = VF.polymarket ? "pulled " + fmtUtc(VF.polymarket) : "";
     $("pth-kal").textContent = VF.kalshi ? "pulled " + fmtUtc(VF.kalshi) : "";
     // Volume units differ (Polymarket USD vs Kalshi contracts): rank each row by 24h volume within its own venue.
@@ -627,7 +820,9 @@ td.ordcell{padding:6px}
     $("s-pairs").textContent = cv.matchedPairs == null ? "\u2013" : cv.matchedPairs;
     $("s-posnet").textContent = cv.positiveNetSpreadPairs == null ? "\u2013" : cv.positiveNetSpreadPairs;
     ps.pairs = d.crossVenuePairs || [];
+    ps.rejected = d.rejectedCandidatesSample || [];
     renderPairs();
+    renderRejected();
     render();
   }).catch(function(err){
     freshness(null, true);
