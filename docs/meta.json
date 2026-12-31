@@ -1,10 +1,10 @@
 {
  "schemaVersion": "2.0",
- "updatedAt": "2026-12-31T00:28:11Z",
- "lastSuccessUtc": "2026-12-31T00:28:11Z",
- "nextExpectedRunUtc": "2026-12-31T06:28:11Z",
+ "updatedAt": "2026-12-31T06:46:04Z",
+ "lastSuccessUtc": "2026-12-31T06:46:04Z",
+ "nextExpectedRunUtc": "2026-12-31T12:46:04Z",
  "refreshEveryHours": 6,
- "venuePullGapSeconds": 77,
+ "venuePullGapSeconds": 72,
  "count": 50,
  "countsByVenue": {
   "polymarket": 25,
@@ -14,8 +14,8 @@
  "rejectedSampleCount": 25,
  "historySnapshots": 28,
  "venueFetchedAt": {
-  "polymarket": "2026-12-31T00:26:54Z",
-  "kalshi": "2026-12-31T00:28:11Z"
+  "polymarket": "2026-12-31T06:44:52Z",
+  "kalshi": "2026-12-31T06:46:04Z"
  },
  "venueStatus": {
   "polymarket": "ok",
